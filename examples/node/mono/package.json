@@ -10,7 +10,7 @@
     "services/*"
   ],
   "devDependencies": {
-    "@typescript-eslint/parser": "8.67.0",
+    "@typescript-eslint/parser": "8.75.0",
     "@vitest/coverage-v8": "5.0.1",
     "eslint": "9.39.5",
     "vitest": "5.0.1"
