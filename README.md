@@ -11,9 +11,10 @@ Maintainers commit policy, Ayni runs repository tools in the current workspace,
 and agents receive scoped, actionable evidence. Ayni can also build a portable
 development image containing the repository's locked tools.
 
-Ayni is intentionally forge-neutral and deterministic. It does not generate
-probabilistic review commentary; it normalizes real repository-tool outcomes
-into evidence that humans and AI agents can reproduce.
+Ayni is forge-neutral and evaluates normalized tool outcomes against explicit
+policy. Tests and external inputs can still vary between runs. Locked versions
+make those inputs reviewable; the [compatibility policy](docs/product/compatibility.md)
+distinguishes exact resolution from qualified runtime and tool combinations.
 
 **Documentation:** [Installation](docs/getting-started/installation.md) ·
 [Quickstart](docs/getting-started/quickstart.md) ·
@@ -41,6 +42,18 @@ repair targets.
 - runs language-specific tooling through adapters in the current execution environment
 - writes machine-readable artifacts under `.ayni/`
 - prints terminal or Markdown reports for local workflows and AI repair loops
+
+## Product responsibilities
+
+Ayni collects signals, integrates language tools, evaluates repository contracts,
+and builds locked development environments. Its evidence records what completed
+and how it ran. Environment certification and passing quality checks make
+separate claims; see the [security model](docs/product/security.md).
+
+The planned compatibility catalog will qualify exact language/runtime,
+package-manager and signal-tool combinations. Universal enforcement is not
+implemented. Lint and security signal families remain future work; the current
+vocabulary is listed above.
 
 ## Install
 
@@ -74,6 +87,12 @@ ayni init --write
 ayni contract show
 ```
 
+For [GitHub Actions or GitLab CI](docs/product/environments.md#setting-up-ci),
+use `ayni ci setup --provider both --dry-run` to preview the files and
+`ayni ci setup --provider both --write` to create them. Choose `github` or
+`gitlab` for one provider. Setup reuses existing policy and lock files and
+creates missing ones locally. Review and commit the files in your repository.
+
 Build a reusable environment image when developers, CI, or a coding platform
 need the locked toolchain. Signing is optional: supply both signing variables
 for a builder-identity signature, or neither for local-consistency metadata.
@@ -85,6 +104,20 @@ ayni env build
 ayni env doctor
 ayni check
 ```
+
+Ayni removes temporary quality work after each run. To inspect raw reports
+from a difficult failure, keep that run and review the space before cleanup.
+These commands work without a container engine or environment lock.
+
+```sh
+ayni check --keep-work
+ayni storage
+ayni prune
+ayni prune --apply
+```
+
+[Quality work retention](docs/product/config.md#quality-work-and-cleanup)
+covers interrupted runs, shared caches and normalized evidence.
 
 Inspect managed-environment storage before reclaiming it. Pruning is a dry run
 by default; `--current` explicitly resets the current repository's derived
@@ -247,6 +280,7 @@ For layer boundaries and change rules, see [ARCHITECTURE.md](ARCHITECTURE.md).
 - [CLI reference](docs/cli.md)
 - [Configuration reference](docs/product/config.md)
 - [Managed environments](docs/product/environments.md)
+- [Runtime and tool compatibility](docs/product/compatibility.md)
 - [Security and trust model](docs/product/security.md) and [vulnerability reporting policy](SECURITY.md)
 - [Signal contract index](docs/product/signals.md) and [current schema v4](docs/product/signals/v4.md)
 - [Adapter capability tiers](docs/product/capabilities.md)

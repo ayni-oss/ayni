@@ -27,6 +27,23 @@ impl TargetKey {
     }
 }
 
+fn missing_row(planning: &AnalyzePlanning, key: &ExpectedRowKey) -> String {
+    let mut message = format!("missing expected {} row", kind_slug(key.kind));
+    if let Some(target) = planning.targets.iter().find(|t| {
+        t.language == key.language
+            && normalize_configured_root(Some(&t.root)) == key.configured_root
+    }) && let Some(error) = target
+        .errors
+        .lock()
+        .expect("target collection errors")
+        .get(&key.kind)
+    {
+        message.push_str(": ");
+        message.push_str(error);
+    }
+    message
+}
+
 /// Reconcile collection evidence with the exact row set planned for runnable
 /// targets. Rows outside that set and repeated rows are not serialized: their
 /// evidence is retained as a collection-stage completion issue instead.
@@ -72,7 +89,7 @@ pub(crate) fn reconcile(
                     configured_root: key.configured_root.clone(),
                 })
                 .or_default()
-                .push(format!("missing expected {} row", kind_slug(key.kind))),
+                .push(missing_row(planning, key)),
             count if count > 1 => failures
                 .entry(TargetKey {
                     language: key.language,
@@ -199,6 +216,7 @@ mod tests {
         let root = PathBuf::from(".");
         let planning = AnalyzePlanning {
             targets: vec![AnalyzeTarget {
+                errors: Default::default(),
                 language: Language::Rust,
                 root: String::from("."),
                 run_context: RunContext {
@@ -217,6 +235,7 @@ mod tests {
             issues: Vec::new(),
         };
 
+        planning.targets[0].record_error(SignalKind::Test, "incomplete report");
         let (completion, rows) = reconcile(
             &planning,
             CompletionScope::Requested,
@@ -233,7 +252,7 @@ mod tests {
         assert!(
             completion.issues[0]
                 .message
-                .contains("missing expected test row")
+                .contains("missing expected test row: incomplete report")
         );
     }
 }

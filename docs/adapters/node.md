@@ -28,7 +28,7 @@ staged input contract. Yarn and Bun remain unsupported.
 | `size` | built-in JavaScript/TypeScript source scan | no external tool |
 | `complexity` | `eslint`; `@typescript-eslint/parser` | managed: exact project versions from the native lockfile; host: no version enforced |
 | `deps` | built-in Node workspace package-manifest graph | no external tool |
-| `mutation` | unavailable | Ayni rejects Node mutation before invoking a tool; no override or managed tool is accepted |
+| `mutation` | StrykerJS 10.2.0 with Vitest | experimental, opt-in |
 
 ## Reconciliation baselines
 
@@ -37,6 +37,19 @@ Use `ayni tools reconcile --check` to inspect required tools and native lock
 resolutions. [Version selection](../contributing/tooling-reconciliation.md#version-selection)
 explains how project versions and adapter baselines are used. Custom command
 overrides exclude their default tools from inspection.
+
+## Compatibility evidence
+
+Node and npm/pnpm versions resolve from native requirements; project tools
+retain native lock resolutions. Baseline fixtures record selected tool versions,
+not qualification of every Node/package-manager/tool combination.
+
+See the [compatibility policy](../product/compatibility.md) for current limits
+and planned exact-combination admission, and the
+[baseline fixtures](../contributing/tooling-baseline-fixtures.md) for evidence
+boundaries. Host collection does not enforce the managed version contract.
+Native configuration remains project-owned; overrides do not inherit the
+default integration's qualification.
 
 ## Focused verification
 
@@ -51,21 +64,26 @@ The accepted Node selectors are:
 | `size` | yes | no | no |
 | `complexity` | yes | no | no |
 | `deps` | yes | yes | no |
-| `mutation` | unavailable | unavailable | unavailable |
+| `mutation` | no | no | no |
+
+Generated commands normalize Vitest file paths relative to the repository.
+Ayni passes the test name as literal text to the Vitest pattern filter. Reported
+duration spans the earliest suite start to the latest finish and excludes
+double counting of parallel suites.
 
 Package selection remains owned by the resolved npm, pnpm, Yarn, or Bun adapter
 path. `--name` is test-only, and `--file` cannot be combined with `--package`.
-Unsupported or ambiguous selectors are rejected before a tool runs. The Node
-mutation signal itself is unavailable, so `ayni verify mutation --language
-node` is rejected regardless of selectors or command overrides.
+Unsupported or ambiguous selectors are rejected before a tool runs.
 
 Verification commands carry their originating contract and target, for example:
 `ayni verify test --config './.ayni.toml' --language node --root 'apps/web'
---file 'src/example.test.ts' --name 'renders'`.
+--file 'apps/web/src/example.test.ts' --name 'renders'`.
 
 Complexity ignores generated dependency and output directories (`node_modules`,
 `.git`, `.ayni`, `.svelte-kit`, `build`, `dist`, and `coverage`) at every depth.
-It does not inherit or weaken the configured complexity thresholds. ESLint's AST
+The ESLint rule uses the largest integer below the warning threshold, so a score
+at the boundary is included. Reported counts cover functions diagnosed by that
+rule. Missing scores and parser errors fail collection. ESLint's AST
 node type and source column form the function label, so distinct functions on the
 same line retain distinct finding identities and serialize independently.
 
@@ -75,9 +93,11 @@ same line retain distinct finding identities and serialize independently.
 JavaScript and TypeScript files to the deepest owning package, then include
 transitive reverse dependencies even when configured roots name individual
 workspace members. Only manifests matched by the workspace patterns enter the
-graph. npm, pnpm, Yarn, and Bun lock changes broaden the plan, and package-
-scoped dependency execution resolves the governing workspace. Tests and dependency checks use package scope;
-coverage broadens to the configured root; size and complexity use exact
+graph. When `pnpm-workspace.yaml` is the only evidence of a shared workspace,
+Ayni broadens the plan for sibling changes. A standalone package runs its own
+tests without a workspace filter. npm, pnpm, Yarn, and Bun lock changes broaden
+the plan. Dependency checks resolve the governing workspace. Coverage broadens
+to the configured root. Size and complexity use exact
 changed-file scope when safe. Package manifests, npm lockfiles, common
 JSON/YAML/TOML and `*.config.*` inputs, environment files, and ambiguous
 ownership broaden every enabled signal and record an uncertainty.
@@ -94,18 +114,21 @@ Enabled checks come from `[checks]`. Configure roots in `[node].roots`
 coverage-backed execution that must emit both a Vitest JSON test report and a
 new coverage summary.
 
-Test evidence may come from stdout/stderr or Vitest 5's default
-`.vitest/json/output.json` file in the target workdir. Ayni removes the prior
-file before normal, focused, and coverage-backed test runs; missing or invalid
-new evidence fails closed. Default Vitest commands explicitly set the absolute
-report path so package selection and Vitest root configuration cannot redirect it.
+Test evidence may come from stdout/stderr or
+`$AYNI_WORK_DIR/.vitest/json/output.json`. Default Vitest commands set the
+absolute path inside the [invocation's work directory](../product/config.md#quality-work-and-cleanup).
+Update wrappers that hard-code the project’s `.vitest` path to emit JSON on
+stdout or use the supplied directory.
 
 Ayni appends an absolute
-`--coverage.reportsDirectory=<target>/coverage` option to coverage commands so
-repository Vitest root configuration cannot redirect the managed summary path. Missing either evidence type fails both rows closed. Node
-mutation is unavailable, including through
-`[node.tooling.mutation]`: Ayni rejects the signal instead of treating command
-success as mutation evidence.
+`--coverage.reportsDirectory=$AYNI_WORK_DIR/coverage` option to coverage commands so
+repository Vitest root configuration cannot redirect the managed summary path. Missing either evidence type fails both rows closed.
+
+Use Node 22 or newer and install `@stryker-mutator/core` and
+`@stryker-mutator/vitest-runner` in the project alongside Vitest. Commit the
+package manifest and native lock. The default runs the project-local Stryker
+API with Vitest. A `[node.tooling.mutation]` override must exit successfully
+and write a fresh Stryker v1 report to `$AYNI_WORK_DIR/mutation.json`.
 
 Size requires a budget entry and complexity requires `fn_cyclomatic`; either
 missing value produces a clear collector error. Coverage thresholds and

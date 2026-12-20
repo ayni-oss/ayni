@@ -288,6 +288,14 @@ pub fn run_command_streaming_truncated(
     .map_err(|error| error.to_string())
 }
 
+static COMMANDS_STARTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Number of successfully spawned processes in this runner, across threads.
+/// Excludes grandchildren and external processes launched by other runners.
+pub fn commands_started() -> u64 {
+    COMMANDS_STARTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn run_command_streaming_structured_with_environment(
     workdir: &Path,
     program: &str,
@@ -298,6 +306,7 @@ fn run_command_streaming_structured_with_environment(
 ) -> Result<CapturedOutput, Box<ExecutionError>> {
     let command_text = format_command(program, args);
     let mut child = spawn_command(workdir, program, args, &settings, &command_text)?;
+    COMMANDS_STARTED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (sender, receiver) = mpsc::sync_channel(OUTPUT_EVENT_BUFFER);
     spawn_reader(Stream::Stdout, child.stdout.take(), sender.clone());
     spawn_reader(Stream::Stderr, child.stderr.take(), sender);

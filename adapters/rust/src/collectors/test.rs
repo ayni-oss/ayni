@@ -13,7 +13,7 @@ pub fn collect_with_lines<F>(context: &RunContext, on_line: F) -> CollectorResul
 where
     F: FnMut(&str),
 {
-    let (program, args) = test_command(context);
+    let (program, args) = test_command(context).map_err(CollectorError::Adapter)?;
     let runner = format_command(&program, &args);
     let output = run_command_for_context_streaming_structured(context, &program, &args, on_line)?;
     let success = output.status.success();
@@ -65,7 +65,7 @@ fn selected_test_command(
             "Rust source-file selection is unsupported; use --package and optional --name",
         ));
     }
-    let (program, mut args) = test_command(context);
+    let (program, mut args) = test_command(context)?;
     if let Some(package) = &context.scope.package {
         args.push(String::from("--package"));
         args.push(package.clone());
@@ -92,8 +92,8 @@ pub(super) fn build_test_row(
     let (total_tests, passed, failed) = parsed.unwrap_or((0, 0, 0));
     let execution_incomplete = test_execution_incomplete(success, total_tests, failed);
 
-    let mut offenders = Vec::new();
-    if !success {
+    let mut offenders = failed_tests(stdout, failed);
+    if !success && offenders.is_empty() {
         offenders.push(TestFailure {
             file: None,
             line: None,
@@ -132,6 +132,34 @@ pub(super) fn build_test_row(
     }
 }
 
+fn failed_tests(output: &str, count: u64) -> Vec<TestFailure> {
+    let findings: Vec<_> = output
+        .lines()
+        .filter_map(|line| {
+            let name = line
+                .trim()
+                .strip_prefix("test ")?
+                .strip_suffix(" ... FAILED")?;
+            if name.is_empty() || name.starts_with('-') {
+                return None;
+            }
+            Some(TestFailure {
+                file: None,
+                line: None,
+                message: format!("test '{name}' failed"),
+                test_name: Some(name.to_string()),
+            })
+        })
+        .collect();
+    // Quiet and non-standard harnesses may omit some names. Keep the
+    // broader rerun when the named failures cannot account for the summary.
+    if findings.len() as u64 == count {
+        findings
+    } else {
+        Vec::new()
+    }
+}
+
 fn zero_tests_failure() -> TestFailure {
     TestFailure {
         file: None,
@@ -147,19 +175,17 @@ fn test_row_passes(success: bool, total_tests: u64, failed: u64) -> bool {
     success && total_tests > 0 && failed == 0
 }
 
-fn test_command(context: &RunContext) -> (String, Vec<String>) {
-    if let Some(override_cmd) = context
+fn test_command(context: &RunContext) -> Result<(String, Vec<String>), String> {
+    let custom = context
         .policy
-        .tool_override_for(ayni_core::Language::Rust, SignalKind::Test)
-    {
-        let args = if override_cmd.args.is_empty() {
-            vec![String::from("test")]
-        } else {
-            override_cmd.args.clone()
-        };
-        return (override_cmd.command.clone(), args);
+        .tool_override_for(ayni_core::Language::Rust, SignalKind::Test);
+    let command = custom.map_or("cargo", |spec| &spec.command).to_string();
+    if let Some(spec) = custom.filter(|spec| !spec.args.is_empty()) {
+        return Ok((command, spec.args.clone()));
     }
-    (String::from("cargo"), vec![String::from("test")])
+    let mut args = vec![String::from("test")];
+    args.extend(super::default_cargo_scope(context, false)?);
+    Ok((command, args))
 }
 
 /// Sum every `test result:` line (`cargo test` emits one per crate / phase).
@@ -168,9 +194,8 @@ fn parse_all_test_result_lines(stdout: &str) -> Option<(u64, u64, u64)> {
     let mut failed_sum = 0_u64;
     let mut any = false;
     for line in stdout.lines() {
-        if line.trim_start().starts_with("test result:")
-            && let Some((_total, passed, failed)) = parse_single_test_result_line(line)
-        {
+        if line.trim_start().starts_with("test result:") {
+            let (_, passed, failed) = parse_single_test_result_line(line)?;
             any = true;
             passed_sum = passed_sum.saturating_add(passed);
             failed_sum = failed_sum.saturating_add(failed);
@@ -253,6 +278,12 @@ test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\
     }
 
     #[test]
+    fn rejects_a_truncated_summary_after_a_passing_suite() {
+        let output = "test result: ok. 1 passed; 0 failed\ntest result: FAILED. 1 passed;";
+        assert!(parse_all_test_result_lines(output).is_none());
+    }
+
+    #[test]
     fn default_test_command_is_cargo_test() {
         let context = context_with_policy(
             r#"
@@ -268,7 +299,7 @@ mutation = false
 enabled = ["rust"]
 "#,
         );
-        let (program, args) = test_command(&context);
+        let (program, args) = test_command(&context).unwrap();
         assert_eq!(program, "cargo");
         assert_eq!(args, vec!["test"]);
     }
@@ -339,7 +370,7 @@ command = "cargo"
 args = ["nextest", "run"]
 "#,
         );
-        let (program, args) = test_command(&context);
+        let (program, args) = test_command(&context).unwrap();
         assert_eq!(program, "cargo");
         assert_eq!(args, vec!["nextest", "run"]);
     }

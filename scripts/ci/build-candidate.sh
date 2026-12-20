@@ -10,8 +10,8 @@ case "$platform/$(uname -m)" in
   linux/amd64/x86_64|linux/arm64/aarch64) ;;
   *) echo "candidate builds require a matching native Linux runner" >&2; exit 1 ;;
 esac
-# The cache is local to this unprivileged job; never consumed by publication.
-mkdir -p .ayni/ci-cargo .ayni/ci-target
+# PRs restore dependencies prepared by the default branch. Publication never consumes them.
+mkdir -p .ayni/ci-cargo
 docker run --rm --platform "$platform" --user "$(id -u):$(id -g)" \
   --env CARGO_HOME=/workspace/.ayni/ci-cargo \
   --env CARGO_TARGET_DIR=/workspace/.ayni/ci-target \
@@ -19,13 +19,5 @@ docker run --rm --platform "$platform" --user "$(id -u):$(id -g)" \
   cargo build --locked --release -p ayni-cli
 cp .ayni/ci-target/release/ayni "$output/ayni"
 cp LICENSE "$output/"
-version="$("$output/ayni" --version)"
-version="${version#ayni }"
-source_revision="$(git rev-parse HEAD)"
-docker build --provenance=false --platform "$platform" \
-  --build-arg "DEBIAN_IMAGE=$DEBIAN_IMAGE" --build-arg "AYNI_VERSION=$version" \
-  --build-arg "SOURCE_REVISION=$source_revision" \
-  --file .github/docker/ayni-builder.Dockerfile --tag ayni-candidate:checkout "$output"
-docker save --output "$output/executor.tar" ayni-candidate:checkout
-python3 scripts/ci/candidate.py record --directory "$output" --source "$source_revision" \
-  --platform "$platform" --run-id "${GITHUB_RUN_ID:?same-run identity required}"
+echo "cli=$output/ayni" >> "$GITHUB_OUTPUT"
+"$output/ayni" env lock --check

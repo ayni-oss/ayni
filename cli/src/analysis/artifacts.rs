@@ -9,7 +9,6 @@ use std::time::Duration;
 
 pub(crate) const SIGNALS_ARTIFACT: &str = ".ayni/last/signals.json";
 pub(crate) const VERIFY_SIGNALS_ARTIFACT: &str = ".ayni/verify/last/signals.json";
-pub(super) const ARTIFACTS_DIR: &str = ".ayni/last";
 
 pub(super) fn build_artifact_metadata(
     config_path: &Path,
@@ -74,7 +73,12 @@ pub(crate) fn build_artifact_metadata_for_command(
             .as_ref()
             .map(|context| context.lock_fingerprint.clone()),
         prebuilt_runtime,
-        source_fingerprint: source_fingerprint(workspace_root)?,
+        source_fingerprint: match &runtime {
+            Some(runtime) => {
+                source_fingerprint_excluding(workspace_root, &runtime.prepared_outputs)?
+            }
+            None => source_fingerprint(workspace_root)?,
+        },
         tool_versions,
     })
 }
@@ -86,39 +90,28 @@ fn file_fingerprint(path: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn source_fingerprint(root: &Path) -> Result<String, String> {
-    let files = if has_git_ancestor(root) {
-        collect_git_source_entries(root)?
-    } else {
-        let mut files = Vec::new();
-        collect_source_entries(root, root, &mut files)?;
-        files
-    };
-    fingerprint_source_entries(root, files)
+    source_fingerprint_excluding(root, &[])
 }
 
-#[allow(dead_code)]
 pub(crate) fn source_fingerprint_excluding(
     root: &Path,
     excluded_outputs: &[String],
 ) -> Result<String, String> {
     let files = if has_git_ancestor(root) {
-        collect_git_source_entries(root)?
+        let mut files = collect_git_source_entries(root)?;
+        if !excluded_outputs.is_empty() {
+            files.retain(|file| {
+                !excluded_outputs
+                    .iter()
+                    .any(|output| file.starts_with(output))
+            });
+        }
+        files
     } else {
         let mut files = Vec::new();
-        collect_source_entries(root, root, &mut files)?;
+        collect_source_entries(root, root, &mut files, excluded_outputs)?;
         files
-    }
-    .into_iter()
-    .filter(|relative| {
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        !excluded_outputs.iter().any(|output| {
-            relative == *output
-                || relative
-                    .strip_prefix(output)
-                    .is_some_and(|suffix| suffix.starts_with('/'))
-        })
-    })
-    .collect();
+    };
     fingerprint_source_entries(root, files)
 }
 
@@ -180,6 +173,7 @@ fn collect_source_entries(
     root: &Path,
     directory: &Path,
     files: &mut Vec<PathBuf>,
+    excluded_outputs: &[String],
 ) -> Result<(), String> {
     let mut entries = fs::read_dir(directory)
         .map_err(|error| format!("failed to inspect {}: {error}", directory.display()))?
@@ -189,7 +183,11 @@ fn collect_source_entries(
     for entry in entries {
         let path = entry.path();
         let name = entry.file_name();
-        if is_universal_workspace_state(&name.to_string_lossy()) {
+        if is_universal_workspace_state(&name.to_string_lossy())
+            || excluded_outputs
+                .iter()
+                .any(|output| path == root.join(output))
+        {
             continue;
         }
         let file_type = entry
@@ -201,7 +199,7 @@ fn collect_source_entries(
                 .to_path_buf(),
         );
         if file_type.is_dir() {
-            collect_source_entries(root, &path, files)?;
+            collect_source_entries(root, &path, files, excluded_outputs)?;
         }
     }
     Ok(())
@@ -276,11 +274,48 @@ pub(crate) fn serialize_artifact(artifact: &RunArtifact) -> Result<String, Strin
         .map_err(|error| format!("failed to serialize artifact: {error}"))
 }
 
+/// Validate each ancestor before touching evidence. A checkout can already
+/// contain a symlink at any level, even before a work lease is acquired.
+pub(super) fn artifact_destination(
+    root: &Path,
+    relative_path: &str,
+    create: bool,
+) -> Result<PathBuf, String> {
+    let relative = Path::new(relative_path);
+    let mut parent = root.to_path_buf();
+    for component in relative
+        .parent()
+        .ok_or("missing evidence parent")?
+        .components()
+    {
+        let std::path::Component::Normal(name) = component else {
+            return Err("invalid evidence directory".into());
+        };
+        parent.push(name);
+        let checked = if create {
+            crate::storage::ensure_directory(&parent)
+        } else {
+            crate::storage::require_directory(&parent)
+        };
+        match checked {
+            Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(format!(
+                    "invalid evidence directory {}: {error}",
+                    parent.display()
+                ));
+            }
+            Ok(()) => {}
+        }
+    }
+    Ok(root.join(relative))
+}
+
 /// Remove evidence that cannot describe the current invocation, such as after
 /// contract validation fails before target planning. Absence is safer than a
 /// prior successful artifact whose contract digest no longer matches.
 pub(crate) fn invalidate_artifact_at(repo_root: &Path, relative_path: &str) -> Result<(), String> {
-    let destination = repo_root.join(relative_path);
+    let destination = artifact_destination(repo_root, relative_path, false)?;
     match fs::remove_file(&destination) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -295,27 +330,20 @@ pub(crate) fn persist_artifact_at(
     relative_path: &str,
     serialized: &str,
 ) -> Result<(), String> {
-    let destination = repo_root.join(relative_path);
-    let parent = destination
-        .parent()
-        .ok_or_else(|| format!("artifact path {relative_path} has no parent"))?;
-    fs::create_dir_all(parent).map_err(|error| {
-        format!("failed to create artifact directory for {relative_path}: {error}")
+    use std::io::Write;
+    let destination = artifact_destination(repo_root, relative_path, true)?;
+    let parent = destination.parent().expect("checked artifact parent");
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
+        format!("failed to create temporary artifact for {relative_path}: {error}")
     })?;
-    let file_name = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("artifact path {relative_path} has no file name"))?;
-    let temporary = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
-    fs::write(&temporary, serialized).map_err(|error| {
-        format!("failed to write temporary artifact for {relative_path}: {error}")
-    })?;
-    if let Err(error) = fs::rename(&temporary, &destination) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!(
-            "failed to atomically replace {relative_path}: {error}"
-        ));
-    }
+    temporary
+        .write_all(serialized.as_bytes())
+        .map_err(|error| {
+            format!("failed to write temporary artifact for {relative_path}: {error}")
+        })?;
+    temporary
+        .persist(&destination)
+        .map_err(|error| format!("failed to atomically replace {relative_path}: {error}"))?;
     Ok(())
 }
 
@@ -390,6 +418,21 @@ mod tests {
                 .expect("relative workspace root"),
             workspace_root_from_config_path(&absolute).expect("absolute workspace root")
         );
+    }
+
+    #[test]
+    fn managed_fingerprint_excludes_only_exact_outputs() {
+        let directory = TempDir::new().unwrap();
+        let fingerprint = || {
+            super::source_fingerprint_excluding(directory.path(), &["app/deps".to_owned()]).unwrap()
+        };
+        fs::create_dir(directory.path().join("app")).unwrap();
+        let before = fingerprint();
+        fs::create_dir_all(directory.path().join("app/deps")).unwrap();
+        fs::write(directory.path().join("app/deps/generated"), "seed").unwrap();
+        assert_eq!(before, fingerprint());
+        fs::write(directory.path().join("app/deps.rs"), "source").unwrap();
+        assert_ne!(before, fingerprint());
     }
 
     #[test]

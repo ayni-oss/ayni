@@ -2,10 +2,11 @@
 
 ## Installation
 
-Kotlin supports Gradle projects only. The repository root is detected when it
+Kotlin supports Gradle projects only. Ayni discovers each nested build that
 contains `build.gradle.kts`, `build.gradle`, `settings.gradle.kts`, or
-`settings.gradle`; configure analysis roots in `[kotlin].roots`. The Gradle
-runner precedence is `./gradlew`, `gradlew.bat`, then `gradle` on `PATH`.
+`settings.gradle`; configure analysis roots in `[kotlin].roots`. A settings
+file groups descendant build files into one target. Nested builds with their
+own settings file stay separate. The Gradle runner precedence is `./gradlew`, `gradlew.bat`, then `gradle` on `PATH`.
 
 Managed Kotlin support requires a repository-owned POSIX Gradle wrapper
 (`gradlew`, wrapper JAR, properties, exact official distribution URL), a
@@ -44,6 +45,19 @@ resolutions. [Version selection](../contributing/tooling-reconciliation.md#versi
 explains how project versions and adapter baselines are used. Custom command
 overrides exclude their default tools from inspection.
 
+## Compatibility evidence
+
+The JDK and Gradle wrapper are resolved separately; project plugins retain
+native versions. The coverage/mutation fixture records JDK 21 behavior, not a
+complete exact-version managed JDK/Gradle/plugin combination.
+
+See the [compatibility policy](../product/compatibility.md) for current limits
+and planned exact-combination admission, and the
+[baseline fixtures](../contributing/tooling-baseline-fixtures.md) for evidence
+boundaries. Host collection does not enforce the managed version contract.
+Native configuration remains project-owned; overrides do not inherit the
+default integration's qualification.
+
 ## Focused verification
 
 Shared artifact, completion, validation, and exact-command reuse semantics are
@@ -63,7 +77,9 @@ For `test`, a Gradle test class/package and optional method become a Gradle
 `--tests` pattern. Kotlin source-file selection is unsupported for tests because
 Gradle filters operate on test class names. `--name` is test-only, and `--file`
 cannot be combined with `--package`; unsupported or ambiguous selectors are
-rejected before Gradle runs.
+rejected before Gradle runs. Generated commands combine the JUnit class and
+method name. Parameterized display names fall back to the class. An unfiltered
+verification runs the full Gradle test task.
 
 Verification commands carry their originating contract and target, for example:
 `ayni verify test --config './.ayni.toml' --language kotlin --root '.' --package
@@ -73,7 +89,9 @@ Verification commands carry their originating contract and target, for example:
 
 Kotlin impact mapping currently treats every changed input below the configured
 root as relevant, along with governing ancestor Gradle build/settings, lock,
-wrapper executable/JAR, version-catalog, dependency-lock, and JDK runtime inputs. Because Gradle project topology is not yet
+wrapper executable/JAR, version-catalog, dependency-lock, and JDK runtime inputs.
+Changes in sibling projects under shared Gradle settings also select the
+configured root. Because Gradle project topology is not yet
 used for narrowing, every enabled signal broadens to the configured Kotlin root
 and records a `missing_topology` uncertainty. This is intentionally conservative
 and does not replace the final unscoped `ayni check`.
@@ -95,10 +113,25 @@ it runs the complete suite and emits JUnit plus exactly one coverage report
 family. Missing, malformed, or ambiguous dual-family evidence fails both rows
 closed.
 
+The CLI supplies a Gradle init script to place each signal’s build and reports
+under `$AYNI_WORK_DIR/<signal>/` for both host and managed runs. This isolates
+PIT and Detekt results from previous builds. Custom wrappers must forward the
+supplied Gradle options and use the project build directory. Use
+[`--keep-work`](../product/config.md#quality-work-and-cleanup) to inspect raw reports.
+
 Size requires a budget entry and complexity requires `fn_cyclomatic`; either
 missing value produces a clear collector error. Coverage thresholds and
 dependency rules are optional: without `line_percent`, coverage has no policy
 threshold, and without `kotlin.deps.forbidden`, no edges are forbidden.
+
+Ayni reads the measured score from Detekt `CyclomaticComplexMethod` and legacy
+`ComplexMethod` findings. The reported count covers those diagnostics only.
+Set the Detekt reporting threshold low enough to include the Ayni warning
+boundary. A diagnostic without a measured score fails collection.
+
+PIT must produce `mutations.xml`. Ayni counts `KILLED` as killed, `SURVIVED`
+and `NO_COVERAGE` as survivors, and `TIMED_OUT` as timeouts. Contradictory,
+missing or unsupported statuses fail collection.
 
 Shared boundary rules are defined under [Threshold semantics](../product/config.md#threshold-semantics).
 Kotlin line and branch coverage are independently enforced: a configured metric
