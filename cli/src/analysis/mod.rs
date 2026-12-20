@@ -24,7 +24,7 @@ pub(crate) use artifacts::{
     workspace_root_from_config_path,
 };
 pub(crate) use check::analyze;
-pub(crate) use execution::AnalyzeOptions;
+pub(crate) use execution::{AnalyzeOptions, validate_coverage_backed_rows};
 use execution::{build_analyze_plan, run_collect_with_ui};
 pub(crate) use reconciliation::reconcile;
 

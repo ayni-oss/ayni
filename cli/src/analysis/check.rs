@@ -30,6 +30,7 @@ impl From<String> for AnalyzeError {
 
 fn analyze_impl(config_path: &str, options: AnalyzeOptions) -> Result<RunOutcome, AnalyzeError> {
     let total_started = Instant::now();
+    let started = ayni_adapters_common::exec::commands_started();
     let phase_started = Instant::now();
     let config_path = PathBuf::from(config_path);
     let (workspace_root, policy) = prepare_contract(&config_path)?;
@@ -87,6 +88,12 @@ fn analyze_impl(config_path: &str, options: AnalyzeOptions) -> Result<RunOutcome
         output_mode,
         debug,
     )?;
+    if debug {
+        eprintln!(
+            "[profile] adapter_processes={}",
+            ayni_adapters_common::exec::commands_started().saturating_sub(started)
+        );
+    }
     profile_phase(debug, "total", total_started.elapsed());
     Ok(outcome)
 }

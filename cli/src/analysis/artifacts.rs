@@ -74,7 +74,12 @@ pub(crate) fn build_artifact_metadata_for_command(
             .as_ref()
             .map(|context| context.lock_fingerprint.clone()),
         prebuilt_runtime,
-        source_fingerprint: source_fingerprint(workspace_root)?,
+        source_fingerprint: match &runtime {
+            Some(runtime) => {
+                source_fingerprint_excluding(workspace_root, &runtime.prepared_outputs)?
+            }
+            None => source_fingerprint(workspace_root)?,
+        },
         tool_versions,
     })
 }
@@ -86,39 +91,28 @@ fn file_fingerprint(path: &Path) -> Result<String, String> {
 }
 
 pub(crate) fn source_fingerprint(root: &Path) -> Result<String, String> {
-    let files = if has_git_ancestor(root) {
-        collect_git_source_entries(root)?
-    } else {
-        let mut files = Vec::new();
-        collect_source_entries(root, root, &mut files)?;
-        files
-    };
-    fingerprint_source_entries(root, files)
+    source_fingerprint_excluding(root, &[])
 }
 
-#[allow(dead_code)]
 pub(crate) fn source_fingerprint_excluding(
     root: &Path,
     excluded_outputs: &[String],
 ) -> Result<String, String> {
     let files = if has_git_ancestor(root) {
-        collect_git_source_entries(root)?
+        let mut files = collect_git_source_entries(root)?;
+        if !excluded_outputs.is_empty() {
+            files.retain(|file| {
+                !excluded_outputs
+                    .iter()
+                    .any(|output| file.starts_with(output))
+            });
+        }
+        files
     } else {
         let mut files = Vec::new();
-        collect_source_entries(root, root, &mut files)?;
+        collect_source_entries(root, root, &mut files, excluded_outputs)?;
         files
-    }
-    .into_iter()
-    .filter(|relative| {
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        !excluded_outputs.iter().any(|output| {
-            relative == *output
-                || relative
-                    .strip_prefix(output)
-                    .is_some_and(|suffix| suffix.starts_with('/'))
-        })
-    })
-    .collect();
+    };
     fingerprint_source_entries(root, files)
 }
 
@@ -180,6 +174,7 @@ fn collect_source_entries(
     root: &Path,
     directory: &Path,
     files: &mut Vec<PathBuf>,
+    excluded_outputs: &[String],
 ) -> Result<(), String> {
     let mut entries = fs::read_dir(directory)
         .map_err(|error| format!("failed to inspect {}: {error}", directory.display()))?
@@ -189,7 +184,11 @@ fn collect_source_entries(
     for entry in entries {
         let path = entry.path();
         let name = entry.file_name();
-        if is_universal_workspace_state(&name.to_string_lossy()) {
+        if is_universal_workspace_state(&name.to_string_lossy())
+            || excluded_outputs
+                .iter()
+                .any(|output| path == root.join(output))
+        {
             continue;
         }
         let file_type = entry
@@ -201,7 +200,7 @@ fn collect_source_entries(
                 .to_path_buf(),
         );
         if file_type.is_dir() {
-            collect_source_entries(root, &path, files)?;
+            collect_source_entries(root, &path, files, excluded_outputs)?;
         }
     }
     Ok(())
@@ -390,6 +389,21 @@ mod tests {
                 .expect("relative workspace root"),
             workspace_root_from_config_path(&absolute).expect("absolute workspace root")
         );
+    }
+
+    #[test]
+    fn managed_fingerprint_excludes_only_exact_outputs() {
+        let directory = TempDir::new().unwrap();
+        let fingerprint = || {
+            super::source_fingerprint_excluding(directory.path(), &["app/deps".to_owned()]).unwrap()
+        };
+        fs::create_dir(directory.path().join("app")).unwrap();
+        let before = fingerprint();
+        fs::create_dir_all(directory.path().join("app/deps")).unwrap();
+        fs::write(directory.path().join("app/deps/generated"), "seed").unwrap();
+        assert_eq!(before, fingerprint());
+        fs::write(directory.path().join("app/deps.rs"), "source").unwrap();
+        assert_ne!(before, fingerprint());
     }
 
     #[test]

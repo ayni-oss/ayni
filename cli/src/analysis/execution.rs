@@ -324,7 +324,7 @@ fn collect_signal_with_ui(
     }
 }
 
-fn validate_coverage_backed_rows(
+pub(crate) fn validate_coverage_backed_rows(
     language: Language,
     context: &RunContext,
     test_row: &SignalRow,
