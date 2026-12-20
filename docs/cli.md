@@ -142,6 +142,7 @@ Resolve exact environment requirements into the committed lock
 
 ###### **Options:**
 
+* `--check` — Validate recorded inputs and freshly discovered requirements offline without writing
 * `--config <CONFIG>` — Policy configuration file, resolved under the repository root
 
   Default value: `./.ayni.toml`

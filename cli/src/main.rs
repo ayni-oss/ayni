@@ -38,8 +38,9 @@ fn dispatch(operation: application::Operation) -> ExitCode {
     use application::Operation;
 
     match operation {
-        Operation::ValidateSeeds => validate_seeds(),
-        Operation::PreparedExec(command) => prebuilt_runtime::exec_prepared(command),
+        operation @ (Operation::ValidateSeeds
+        | Operation::VerifyRuntime
+        | Operation::PreparedExec(_)) => dispatch_runtime(operation),
         Operation::Init(operation) => init::run(operation, &build_registry()),
         Operation::EnvCertify(operation) => environment_certify::run(operation),
         operation @ (Operation::Check(_) | Operation::Verify(_) | Operation::ImpactRun(_)) => {
@@ -47,6 +48,7 @@ fn dispatch(operation: application::Operation) -> ExitCode {
         }
         Operation::ImpactShow(operation) => impact::show(operation),
         operation @ (Operation::EnvShow(_)
+        | Operation::EnvLockCheck(_)
         | Operation::EnvLock(_)
         | Operation::EnvDoctor(_)
         | Operation::EnvBuild(_)
@@ -70,6 +72,16 @@ fn dispatch(operation: application::Operation) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+    }
+}
+
+fn dispatch_runtime(operation: application::Operation) -> ExitCode {
+    use application::Operation;
+    match operation {
+        Operation::ValidateSeeds => validate_seeds(),
+        Operation::VerifyRuntime => prebuilt_runtime::verify_current(),
+        Operation::PreparedExec(command) => prebuilt_runtime::exec_prepared(command),
+        _ => unreachable!("expected runtime command"),
     }
 }
 
@@ -127,6 +139,7 @@ fn dispatch_environment(operation: application::Operation) -> ExitCode {
     let registry = build_registry();
     match operation {
         Operation::EnvShow(operation) => environment::show(operation, &registry),
+        Operation::EnvLockCheck(operation) => environment_backend::check_lock(operation, &registry),
         Operation::EnvLock(operation) => environment_lock::run(operation, &registry),
         Operation::EnvDoctor(operation) => environment_backend::doctor(operation, &registry),
         Operation::EnvBuild(operation) => environment_backend::build(operation, &registry),

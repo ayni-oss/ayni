@@ -147,6 +147,7 @@ command = "custom-go-coverage"
     }
 
     #[test]
+    #[ignore = "subprocess fixture for configured_timeout_is_failed_row"]
     fn controlled_timeout_child() {
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -394,6 +395,7 @@ exit 1
         let program = executable.display().to_string();
         let args = [
             String::from("collectors::tests::controlled_timeout_child"),
+            String::from("--ignored"),
             String::from("--exact"),
             String::from("--nocapture"),
         ];

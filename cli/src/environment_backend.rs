@@ -26,6 +26,13 @@ fn result(result: Result<String, ayni_environment::BackendError>) -> ExitCode {
     }
 }
 
+pub(crate) fn check_lock(operation: RepositoryOperation, registry: &AdapterRegistry) -> ExitCode {
+    result(
+        current_plan(&operation.repo_root, registry)
+            .map(|_| String::from("environment lock is current")),
+    )
+}
+
 pub(crate) fn doctor(operation: RepositoryOperation, registry: &AdapterRegistry) -> ExitCode {
     result((|| {
         let (root, plan) = current_plan(&operation.repo_root, registry)?;

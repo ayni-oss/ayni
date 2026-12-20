@@ -31,6 +31,8 @@ impl Cli {
 enum Commands {
     #[command(hide = true, name = "__validate-seeds")]
     ValidateSeeds,
+    #[command(hide = true, name = "__verify-runtime")]
+    VerifyRuntime,
     #[command(hide = true, name = "__exec")]
     PreparedExec {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -83,6 +85,7 @@ impl Commands {
     fn into_operation(self) -> Operation {
         match self {
             Self::ValidateSeeds => Operation::ValidateSeeds,
+            Self::VerifyRuntime => Operation::VerifyRuntime,
             Self::PreparedExec { command } => Operation::PreparedExec(command),
             Self::Init(options) => Operation::Init(options.into_operation()),
             Self::Env { command } => command.into_operation(),
@@ -130,6 +133,9 @@ impl EnvCommands {
         match self {
             Self::Show(options) => Operation::EnvShow(options.into_operation()),
             Self::Doctor(options) => Operation::EnvDoctor(options.into()),
+            Self::Lock(options) if options.check => Operation::EnvLockCheck(RepositoryOperation {
+                repo_root: options.repo_root,
+            }),
             Self::Lock(options) => Operation::EnvLock(options.into_operation()),
             Self::Build(options) => Operation::EnvBuild(crate::application::EnvBuildOperation {
                 repo_root: options.repo_root,
@@ -335,6 +341,9 @@ impl EnvShowOptions {
 
 #[derive(Args, Debug)]
 struct EnvLockOptions {
+    /// Validate recorded inputs and freshly discovered requirements offline without writing.
+    #[arg(long, conflicts_with_all = ["base", "config"])]
+    check: bool,
     /// Policy configuration file, resolved under the repository root.
     #[arg(long, default_value = DEFAULT_CONFIG)]
     config: PathBuf,

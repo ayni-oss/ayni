@@ -11,11 +11,13 @@ pub(crate) enum OutputFormat {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
     ValidateSeeds,
+    VerifyRuntime,
     PreparedExec(Vec<String>),
     Init(InitOperation),
     EnvShow(EnvShowOperation),
     EnvDoctor(RepositoryOperation),
     EnvLock(EnvLockOperation),
+    EnvLockCheck(RepositoryOperation),
     EnvBuild(EnvBuildOperation),
     EnvCertify(EnvCertifyOperation),
     EnvStorage(EnvStorageOperation),

@@ -91,6 +91,21 @@ fn verify_with_lock(
     Ok(Some((runtime, lock)))
 }
 
+/// Read-only CI probe. Never restore archives or run project materialization
+/// commands just to decide whether to reuse the image.
+pub(crate) fn verify_current() -> std::process::ExitCode {
+    let root = std::env::current_dir().map_err(|error| {
+        ApplicationError::environment(format!("cannot resolve checkout: {error}"))
+    });
+    match root.and_then(|path| verify_with_lock(&path)) {
+        Ok(Some(_)) => std::process::ExitCode::SUCCESS,
+        Ok(None) => crate::application_error::render_error(ApplicationError::environment(
+            "missing managed runtime",
+        )),
+        Err(error) => crate::application_error::render_error(error),
+    }
+}
+
 pub(crate) fn exec_prepared(command: Vec<String>) -> std::process::ExitCode {
     match prepare_current() {
         Ok(environment) => {
