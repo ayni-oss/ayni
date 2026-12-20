@@ -15,6 +15,35 @@ use ayni_core::{
 #[derive(Debug, Default)]
 pub struct RustCollector;
 
+/// The workspace is Cargo's working directory, but a configured member
+/// must measure only that package. Explicit verification packages take
+/// precedence and are appended by the focused collector.
+fn default_cargo_scope(context: &RunContext, coverage: bool) -> Result<Vec<String>, String> {
+    if context.scope.package.is_some() {
+        return Ok(Vec::new());
+    }
+    let manifest = context.target_root.join("Cargo.toml");
+    if context.target_root == context.execution.exec_cwd {
+        let workspace =
+            coverage || crate::discovery::cargo_manifest_has_table(&manifest, "workspace");
+        return Ok(if workspace {
+            vec!["--workspace".into()]
+        } else {
+            Vec::new()
+        });
+    }
+    let text =
+        ayni_adapters_common::repository::read_contained_string(&context.repo_root, &manifest)?;
+    let document: toml::Value = toml::from_str(&text).map_err(|error| error.to_string())?;
+    let package = document
+        .get("package")
+        .and_then(|package| package.get("name"))
+        .and_then(toml::Value::as_str)
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| format!("missing package.name in {}", manifest.display()))?;
+    Ok(vec!["--package".into(), package.to_string()])
+}
+
 fn cargo_subcommand(args: &[String]) -> Option<&str> {
     let mut index = 0;
     while let Some(arg) = args.get(index).map(String::as_str) {

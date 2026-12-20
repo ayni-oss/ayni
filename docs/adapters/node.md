@@ -66,6 +66,11 @@ The accepted Node selectors are:
 | `deps` | yes | yes | no |
 | `mutation` | unavailable | unavailable | unavailable |
 
+Generated commands normalize Vitest file paths relative to the repository.
+Ayni passes the test name as literal text to the Vitest pattern filter. Reported
+duration spans the earliest suite start to the latest finish and excludes
+double counting of parallel suites.
+
 Package selection remains owned by the resolved npm, pnpm, Yarn, or Bun adapter
 path. `--name` is test-only, and `--file` cannot be combined with `--package`.
 Unsupported or ambiguous selectors are rejected before a tool runs. The Node
@@ -74,11 +79,13 @@ node` is rejected regardless of selectors or command overrides.
 
 Verification commands carry their originating contract and target, for example:
 `ayni verify test --config './.ayni.toml' --language node --root 'apps/web'
---file 'src/example.test.ts' --name 'renders'`.
+--file 'apps/web/src/example.test.ts' --name 'renders'`.
 
 Complexity ignores generated dependency and output directories (`node_modules`,
 `.git`, `.ayni`, `.svelte-kit`, `build`, `dist`, and `coverage`) at every depth.
-It does not inherit or weaken the configured complexity thresholds. ESLint's AST
+The ESLint rule uses the largest integer below the warning threshold, so a score
+at the boundary is included. Reported counts cover functions diagnosed by that
+rule. Missing scores and parser errors fail collection. ESLint's AST
 node type and source column form the function label, so distinct functions on the
 same line retain distinct finding identities and serialize independently.
 
@@ -88,9 +95,11 @@ same line retain distinct finding identities and serialize independently.
 JavaScript and TypeScript files to the deepest owning package, then include
 transitive reverse dependencies even when configured roots name individual
 workspace members. Only manifests matched by the workspace patterns enter the
-graph. npm, pnpm, Yarn, and Bun lock changes broaden the plan, and package-
-scoped dependency execution resolves the governing workspace. Tests and dependency checks use package scope;
-coverage broadens to the configured root; size and complexity use exact
+graph. When `pnpm-workspace.yaml` is the only evidence of a shared workspace,
+Ayni broadens the plan for sibling changes. A standalone package runs its own
+tests without a workspace filter. npm, pnpm, Yarn, and Bun lock changes broaden
+the plan. Dependency checks resolve the governing workspace. Coverage broadens
+to the configured root. Size and complexity use exact
 changed-file scope when safe. Package manifests, npm lockfiles, common
 JSON/YAML/TOML and `*.config.*` inputs, environment files, and ambiguous
 ownership broaden every enabled signal and record an uncertainty.

@@ -106,7 +106,7 @@ fn build_coverage_row(
                 Some(ayni_adapters_common::failure::setup_failure(
                     context,
                     engine.clone(),
-                    "coverage summary did not contain a finite line or branch measurement",
+                    "coverage summary requires valid line or branch percentages between 0 and 100",
                 ))
             }
             Some(Ok(_)) => None,
@@ -295,8 +295,12 @@ fn find_coverage_percents(summary: &JsonValue) -> (Option<f64>, Option<f64>) {
 }
 
 fn total_percent(total: Option<&serde_json::Map<String, JsonValue>>, metric: &str) -> Option<f64> {
-    let value = total?.get(metric)?.as_object()?.get("pct")?;
-    Some(value.as_f64().unwrap_or(f64::NAN))
+    let value = total?.get(metric)?.get("pct").and_then(JsonValue::as_f64);
+    Some(
+        value
+            .filter(|v| (0.0..=100.0).contains(v))
+            .unwrap_or(f64::NAN),
+    )
 }
 
 struct CoverageAssessment {
@@ -643,6 +647,16 @@ enabled = ["node"]
         assert!(!coverage_measurements_valid(Some(80.0), Some(f64::NAN)));
         assert!(coverage_measurements_valid(Some(0.0), None));
         assert!(coverage_measurements_valid(None, Some(0.0)));
+        for metric in [
+            json!({"pct": -1}),
+            json!({"pct": 101}),
+            json!({}),
+            json!(false),
+        ] {
+            let report = json!({"total":{"lines":{"pct":80},"branches":metric}});
+            let (line, branch) = find_coverage_percents(&report);
+            assert!(!coverage_measurements_valid(line, branch));
+        }
     }
 
     #[test]

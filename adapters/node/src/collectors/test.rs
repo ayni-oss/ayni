@@ -16,74 +16,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     let (program, args, runner) =
         test_override_command(context).unwrap_or_else(|| default_test_command(context));
     let output = run_command_for_context_structured(context, &program, &args)?;
-    let status_ok = output.status.success();
-    let stdout_text = String::from_utf8_lossy(&output.stdout);
-    let stderr_text = String::from_utf8_lossy(&output.stderr);
-    let mut summary = normalize_vitest_output(context, &stdout_text, &stderr_text);
-
-    if summary.report_missing && !status_ok {
-        summary.offenders.push(TestFailure {
-            file: None,
-            line: None,
-            message: stderr_text.trim().to_string(),
-            test_name: None,
-        });
-    }
-
-    if status_ok && !summary.report_missing && summary.total_tests == 0 {
-        summary.offenders.push(zero_tests_failure());
-    }
-
-    let pass = test_row_passes(
-        status_ok,
-        summary.total_tests,
-        summary.failed,
-        summary.report_missing,
-    );
-    let execution_incomplete = summary.report_missing
-        || summary.suite_failure.is_some()
-        || test_execution_incomplete(status_ok, summary.total_tests, summary.failed);
-    let failure = if execution_incomplete && !status_ok {
-        Some(prefer_suite_failure_message(
-            command_failure_from_output(
-                context,
-                SignalKind::Test,
-                runner.split_whitespace().next().unwrap_or("node"),
-                &runner
-                    .split_whitespace()
-                    .skip(1)
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>(),
-                &output,
-            ),
-            summary.suite_failure.as_deref(),
-        ))
-    } else if summary.report_missing {
-        Some(setup_failure(
-            context,
-            runner.clone(),
-            "test runner exited successfully but produced no parseable JSON report; \
-             cannot verify test results (check the reporter configuration)",
-        ))
-    } else {
-        None
-    };
-    Ok(SignalRow {
-        kind: SignalKind::Test,
-        language: ayni_core::Language::Node,
-        scope: context.scope.clone(),
-        pass,
-        result: SignalResult::Test(TestResult {
-            total_tests: summary.total_tests,
-            passed: summary.passed,
-            failed: summary.failed,
-            duration_ms: summary.duration_ms,
-            runner,
-            failure,
-        }),
-        budget: Budget::Test(TestBudget::default()),
-        offenders: Offenders::Test(summary.offenders),
-    })
+    build_row_from_output(context, output, runner)
 }
 
 pub fn collect_selected(
@@ -97,7 +30,7 @@ pub fn collect_selected(
     }
     if let Some(name) = &selection.name {
         args.push(String::from("--testNamePattern"));
-        args.push(name.clone());
+        args.push(regex::escape(name));
     }
     prepare_report(context)?;
     let runner = format_command(&program, &args);
@@ -173,6 +106,8 @@ pub(super) fn build_row_from_output(
             command_failure_from_output(context, SignalKind::Test, &runner, &[], &output),
             summary.suite_failure.as_deref(),
         ))
+    } else if let Some(message) = &summary.suite_failure {
+        Some(setup_failure(context, runner.clone(), message))
     } else if summary.report_missing {
         Some(setup_failure(
             context,
@@ -186,17 +121,19 @@ pub(super) fn build_row_from_output(
         kind: SignalKind::Test,
         language: ayni_core::Language::Node,
         scope: context.scope.clone(),
-        pass: test_row_passes(
-            status_ok,
-            summary.total_tests,
-            summary.failed,
-            summary.report_missing,
-        ),
+        pass: failure.is_none()
+            && summary.offenders.is_empty()
+            && test_row_passes(
+                status_ok,
+                summary.total_tests,
+                summary.failed,
+                summary.report_missing,
+            ),
         result: SignalResult::Test(TestResult {
             total_tests: summary.total_tests,
             passed: summary.passed,
             failed: summary.failed,
-            duration_ms: None,
+            duration_ms: summary.duration_ms,
             runner,
             failure,
         }),
@@ -268,19 +205,29 @@ fn normalize_vitest_output(context: &RunContext, stdout: &str, stderr: &str) -> 
         total_tests,
         passed,
         failed,
-        duration_ms: report
-            .get("testResults")
-            .and_then(JsonValue::as_array)
-            .map(|results| {
-                results
-                    .iter()
-                    .filter_map(|item| item.get("endTime").and_then(JsonValue::as_u64))
-                    .sum::<u64>()
-            })
-            .filter(|value| *value > 0),
+        duration_ms: suite_duration_ms(&report),
         offenders: extract_failures(&report),
         suite_failure: first_suite_failure(&report),
     }
+}
+
+// Vitest reports absolute millisecond timestamps. A wall-clock span avoids
+// double-counting suites that ran on parallel workers.
+fn suite_duration_ms(report: &JsonValue) -> Option<u64> {
+    let suites = report.get("testResults")?.as_array()?;
+    let mut first = f64::INFINITY;
+    let mut last = f64::NEG_INFINITY;
+    for suite in suites {
+        let start = suite.get("startTime")?.as_f64()?;
+        let end = suite.get("endTime")?.as_f64()?;
+        if end < start || start < 0.0 {
+            return None;
+        }
+        first = first.min(start);
+        last = last.max(end);
+    }
+    let duration = last - first;
+    (duration.is_finite() && duration < u64::MAX as f64).then(|| duration.round() as u64)
 }
 
 fn missing_vitest_summary() -> VitestSummary {
@@ -414,6 +361,7 @@ fn first_suite_failure(report: &JsonValue) -> Option<String> {
                 .and_then(JsonValue::as_str)
                 .map(str::trim)
                 .filter(|message| !message.is_empty())
+                .or(Some("Vitest reported a failed suite without an assertion"))
                 .map(ToString::to_string)
         })
 }
@@ -595,6 +543,38 @@ enabled = ["node"]
             selected_file_argument(&context, "frontend/apps/web/src/money.test.ts"),
             "apps/web/src/money.test.ts"
         );
+    }
+
+    #[test]
+    fn suite_timestamps_measure_one_elapsed_span_without_double_counting() {
+        let report = serde_json::json!({"testResults":[
+            {"startTime":1700000000005_u64, "endTime":1700000000030_u64},
+            {"startTime":1700000000000_u64, "endTime":1700000000010_u64}
+        ]});
+        assert_eq!(super::suite_duration_ms(&report), Some(30));
+        for invalid in [
+            serde_json::json!({"testResults":[]}),
+            serde_json::json!({"testResults":[{"startTime":9,"endTime":3}]}),
+        ] {
+            assert_eq!(super::suite_duration_ms(&invalid), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_successful_exit_cannot_hide_a_failed_vitest_suite() {
+        let context = context_with_policy("[checks]\ntest = true\n[languages]\nenabled = ['node']");
+        let output = Output {
+            status: ExitStatus::from_raw(0),
+            stdout: br#"{"numTotalTests":1,"numPassedTests":1,"numFailedTests":0,"testResults":[{"status":"failed","message":""}]}"#.to_vec(),
+            stderr: Vec::new(),
+        };
+        let row = build_row_from_output(&context, output, "vitest run".into()).unwrap();
+        assert!(!row.pass);
+        let SignalResult::Test(result) = row.result else {
+            panic!("expected test row")
+        };
+        assert!(result.failure.is_some());
     }
 
     #[test]

@@ -4,7 +4,8 @@
 
 Go roots are directories containing `go.mod`; discovery excludes VCS and
 `vendor` directories. A repository `go.work` marks a workspace controller, and
-the repository root is analyzed only when it contains `go.mod`.
+the repository root is analyzed only when it contains `go.mod`. The generated
+policy preserves nested modules because each module runs its own tests.
 
 For environment resolution, Ayni discovers `.go-version`, `.tool-versions`, `go`
 and `toolchain` directives, validates `go.work` membership, and locks an exact
@@ -71,7 +72,9 @@ The accepted Go selectors are:
 For `test`, pass a Go package and optional name; the name becomes an exact
 `-run` regular expression. `--name` is test-only, and `--file` cannot be
 combined with `--package`. Unsupported or ambiguous selectors are rejected
-before `go` runs.
+before `go` runs. Generated commands reuse the failed test's import path.
+For slash-separated subtests, Ayni escapes and anchors every component of
+the test name independently.
 
 Verification commands carry their originating contract and target, for example:
 `ayni verify test --config './.ayni.toml' --language go --root 'services/api'
@@ -81,7 +84,8 @@ Verification commands carry their originating contract and target, for example:
 
 Go impact mapping currently treats every changed input below the configured root
 as relevant, along with governing ancestor module/workspace, `go.work.sum`, and
-runtime markers. Because package topology
+runtime markers. Under a shared `go.work`, a change in a sibling module
+also selects the configured module. Because package topology
 is not yet used for narrowing, every enabled signal broadens to the configured
 Go root and records a `missing_topology` uncertainty. This is intentionally
 conservative and does not replace the final unscoped `ayni check`.

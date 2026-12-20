@@ -5,7 +5,6 @@ mod mutation;
 mod size;
 mod test;
 mod util;
-mod xml;
 
 use ayni_adapters_common::collector::{
     CollectorError, CollectorResult, finish_collection, finish_coverage_backed_test,

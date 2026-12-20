@@ -12,7 +12,7 @@ and have one unambiguous exact version in `uv.lock`.
 `env build` warms uv's cache from staged, digest-checked workspace manifests and
 the lock. Managed launch creates a fresh root-specific `.venv` offline, mounts
 it over the checkout without modifying repository files, and forces uv's frozen,
-o-sync, offline behavior. Poetry, PDM, Pipenv, Hatch, plain pip, excluded uv
+no-sync, offline behavior. Poetry, PDM, Pipenv, Hatch, plain pip, excluded uv
 workspace members, ambiguous locked tool versions, and undeclared project tools
 fail closed. Install their documented prerequisites in the current environment.
 
@@ -66,7 +66,9 @@ The accepted Python selectors are:
 Test selectors are translated to pytest node IDs and use the configured Python
 test command when one exists. `--name` is test-only, and `--file` cannot be
 combined with `--package`. Unsupported or ambiguous selectors are rejected
-before a tool runs.
+before a tool runs. Generated commands use the node ID from pytest, preserving
+the test file, class, method and any parameter identifiers even when the crash
+location points into application code.
 
 Verification commands carry their originating contract and target, for example:
 `ayni verify test --config './.ayni.toml' --language python --root '.' --file
@@ -76,7 +78,9 @@ Verification commands carry their originating contract and target, for example:
 
 Python impact mapping currently treats every changed input below the configured
 root as relevant, along with governing ancestor project, package-manager lock,
-requirements, and runtime inputs. Because package topology is not yet used for narrowing, every enabled
+requirements, and runtime inputs. Sibling changes under a shared `uv.lock` or
+`pyproject.toml` also select the configured project. Because package topology
+is not yet used for narrowing, every enabled
 signal broadens to the configured Python root and records a `missing_topology`
 uncertainty. This is intentionally conservative and does not replace the final
 unscoped `ayni check`.
@@ -102,6 +106,12 @@ Size requires a budget entry and complexity requires `fn_cognitive`; either
 missing value produces a clear collector error. Coverage thresholds and
 dependency rules are optional: without `line_percent`, coverage has no policy
 threshold, and without `python.deps.forbidden`, no edges are forbidden.
+
+Mutation uses the [mutmut 2.x JUnit contract](../contributing/tooling-baseline-fixtures.md).
+An override with explicit arguments must invoke `run`. Ayni preserves the
+runner prefix, replaces `run` and its arguments with `junitxml` and the report
+policies, and verifies suite totals against individual mutants. Skipped mutants
+or mismatched counts cannot produce a passing score.
 
 Shared boundary rules are defined under [Threshold semantics](../product/config.md#threshold-semantics).
 The default Python coverage collection requests branch evidence with
