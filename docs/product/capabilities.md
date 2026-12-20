@@ -12,13 +12,28 @@ Ayni does not imply identical measurement depth merely because an adapter can de
 
 | Adapter | Test | Coverage | Size | Complexity | Dependencies | Mutation |
 | --- | --- | --- | --- | --- | --- | --- |
-| Rust | Supported | Supported | Supported | Supported | Supported | Unavailable |
-| Node | Supported | Supported | Supported | Supported | Supported | Unavailable |
-| Go | Supported | Supported | Supported | Supported | Supported | Unavailable |
+| Rust | Supported | Supported | Supported | Supported | Supported | Experimental |
+| Node | Supported | Supported | Supported | Supported | Supported | Experimental |
+| Go | Supported | Supported | Supported | Supported | Supported | Experimental |
 | Python | Supported | Supported | Supported | Supported | Supported | Supported |
 | Kotlin | Supported | Supported | Supported | Supported | Supported | Supported |
 
 “Supported” applies only to the project shapes documented in each adapter guide. Unsupported package managers, missing native locks, ambiguous workspaces, and unavailable signal tools fail explicitly.
+
+## Mutation checks
+
+Enable `mutation = true` under `[checks]` only when every configured target
+has a compatible engine. Use `ayni tools reconcile` to review tool needs,
+refresh the lock and run `ayni verify mutation --language rust` (or the
+selected language) before making it part of the repository gate.
+
+The experimental adapters use [cargo-mutants](../adapters/rust.md),
+[StrykerJS with Vitest](../adapters/node.md) and [Gremlins](../adapters/go.md).
+They count uncovered mutants as survivors. Timeouts fail separately. Excluded
+or nonviable mutants earn no credit. The score is the percentage killed among
+killed, surviving and timed-out mutants. Empty or malformed reports cannot pass.
+Compare runs from the same engine and configuration. The engines generate
+different mutations and do not provide equivalent measures of test quality.
 
 ## Version qualification
 

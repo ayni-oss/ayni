@@ -2,12 +2,11 @@ use super::util::{find_reports, gradle_command, prepare_gradle_execution, report
 use ayni_adapters_common::collector::{CollectorError, CollectorResult};
 use ayni_adapters_common::exec::{format_command, run_command_for_context_structured};
 use ayni_adapters_common::failure::{command_failure_from_output, setup_failure};
-use ayni_adapters_common::xml::{Attributes, decode_xml};
+use ayni_adapters_common::xml::{XmlDocument, decode_xml};
 use ayni_core::{
     Budget, Language, Level, MutationBudget, MutationOffender, MutationResult, Offenders,
     RunContext, SignalKind, SignalResult, SignalRow,
 };
-use regex::Regex;
 use std::fs;
 use std::path::Path;
 
@@ -44,11 +43,12 @@ pub fn collect(context: &RunContext) -> CollectorResult {
             command_failure_from_output(context, SignalKind::Mutation, &program, &args, &output),
         ));
     }
-    let report_paths = find_reports(
+    let mut report_paths = find_reports(
         &report_root(context, SignalKind::Mutation),
         &["build", "reports", "pitest"],
         "xml",
     );
+    report_paths.retain(|path| path.file_name().is_some_and(|name| name == "mutations.xml"));
     if report_paths.is_empty() {
         return Ok(error_row(
             context,
@@ -145,62 +145,55 @@ fn parse_pitest_xml(path: &Path) -> Result<PitestReport, String> {
 }
 
 fn parse_pitest_content(content: &str) -> Result<PitestReport, String> {
-    let mutation_re = Regex::new(r#"(?s)<mutation\b([^>]*)>(.*?)</mutation>"#)
-        .map_err(|error| format!("failed to compile mutation regex: {error}"))?;
-    let tag_re = Regex::new(r#"(?s)<([A-Za-z0-9_]+)>(.*?)</[A-Za-z0-9_]+>"#)
-        .map_err(|error| format!("failed to compile mutation tag regex: {error}"))?;
+    let document = XmlDocument::parse(content)?;
+    if document.elements[0].name != "mutations" {
+        return Err("PIT XML must contain a mutations root".into());
+    }
     let mut report = PitestReport::default();
-    for caps in mutation_re.captures_iter(content) {
-        let attrs = Attributes::parse(caps.get(1).map(|value| value.as_str()).unwrap_or(""))?;
-        let body = caps.get(2).map(|value| value.as_str()).unwrap_or("");
-        let status = attrs.string("status").unwrap_or_default();
-        let detected = attrs.string("detected").unwrap_or_default();
-        let fields = tag_re
-            .captures_iter(body)
-            .filter_map(|tag| {
-                Some((
-                    tag.get(1)?.as_str().to_string(),
-                    decode_xml(tag.get(2)?.as_str().trim()),
-                ))
-            })
-            .collect::<std::collections::BTreeMap<_, _>>();
-        match status.as_str() {
-            "KILLED" => report.killed += 1,
-            "TIMED_OUT" => {
-                report.timeout += 1;
-                report.offenders.push(MutationOffender {
-                    file: fields.get("sourceFile").cloned(),
-                    line: fields
-                        .get("lineNumber")
-                        .and_then(|value| value.parse::<u64>().ok()),
-                    mutation_kind: fields
-                        .get("mutator")
-                        .cloned()
-                        .unwrap_or_else(|| String::from("timeout")),
-                    message: String::from("mutation timed out before the test suite killed it"),
-                    level: Level::Fail,
-                });
+    for (index, mutation) in document.children(0) {
+        if mutation.name != "mutation" {
+            return Err(format!("unexpected PIT report element {}", mutation.name));
+        }
+        let status = mutation.attrs.get("status");
+        let detected = mutation.attrs.get("detected");
+        match (status, detected) {
+            (Some("KILLED"), Some("true")) => {
+                report.killed += 1;
+                continue;
             }
-            _ if detected == "true" => report.killed += 1,
+            (Some("TIMED_OUT"), Some("true" | "false")) => report.timeout += 1,
+            (Some("SURVIVED" | "NO_COVERAGE"), Some("false")) => report.survived += 1,
             _ => {
-                report.survived += 1;
-                report.offenders.push(MutationOffender {
-                    file: fields.get("sourceFile").cloned(),
-                    line: fields
-                        .get("lineNumber")
-                        .and_then(|value| value.parse::<u64>().ok()),
-                    mutation_kind: fields
-                        .get("mutator")
-                        .cloned()
-                        .unwrap_or_else(|| status.clone()),
-                    message: fields
-                        .get("description")
-                        .cloned()
-                        .unwrap_or_else(|| String::from("PIT mutation survived")),
-                    level: Level::Fail,
-                });
+                return Err(format!(
+                    "invalid or incomplete PIT result: status={status:?}, detected={detected:?}"
+                ));
             }
         }
+        let mut fields = std::collections::BTreeMap::new();
+        for (_, element) in document.children(index) {
+            fields.insert(
+                element.name.as_str(),
+                decode_xml(&document.text(content, element)),
+            );
+        }
+        let message = if status == Some("TIMED_OUT") {
+            String::from("mutation timed out before the test suite killed it")
+        } else {
+            fields
+                .remove("description")
+                .unwrap_or_else(|| "PIT mutation survived or was not covered".into())
+        };
+        report.offenders.push(MutationOffender {
+            file: fields.remove("sourceFile"),
+            line: fields
+                .get("lineNumber")
+                .and_then(|value| value.parse::<u64>().ok()),
+            mutation_kind: fields
+                .remove("mutator")
+                .unwrap_or_else(|| status.unwrap_or_default().into()),
+            message,
+            level: Level::Fail,
+        });
     }
     Ok(report)
 }
@@ -218,6 +211,19 @@ mod tests {
         assert_eq!(report.killed, 2);
         assert_eq!(report.survived + report.timeout, 0);
         assert!(report.offenders.is_empty());
+    }
+
+    #[test]
+    fn rejects_partial_malformed_and_non_scoring_pit_outcomes() {
+        for report in [
+            "<mutations><mutation detected='true' status='KILLED'/>",
+            "<mutations><mutation detected='true' status='SURVIVED'/></mutations>",
+            "<mutations><mutation detected='true' status='RUN_ERROR'/></mutations>",
+            "<mutations><mutation detected='true'/></mutations>",
+            "<other><mutation detected='true' status='KILLED'/></other>",
+        ] {
+            assert!(parse_pitest_content(report).is_err(), "{report}");
+        }
     }
 
     #[test]

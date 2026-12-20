@@ -261,3 +261,33 @@ fn runs_deduplicated_commands_and_reports_materialization_failure() {
     drop(guard);
     assert!(lock_preparation(&root).is_ok());
 }
+
+#[test]
+fn conflicting_checkout_paths_stay_local_to_their_target() {
+    use ayni_core::{Language, TargetIdentity};
+    let plans = ["app", "other"].map(|name| DependencyPreparationPlan {
+        target: TargetIdentity::new(Language::Python, name).unwrap(),
+        inputs: vec![],
+        commands: vec![],
+        scaffolds: vec![],
+        materialization_commands: vec![],
+        outputs: vec![],
+        execution_environment: BTreeMap::from([
+            ("VIRTUAL_ENV".into(), format!("/workspace/{name}/.venv")),
+            ("UV_OFFLINE".into(), "1".into()),
+        ]),
+    });
+    let root = Path::new("/checkout");
+    let cache = Path::new("/cache");
+    let common = execution_environment(&plans, root, cache);
+    assert!(!common.contains_key("VIRTUAL_ENV"));
+    assert_eq!(common["UV_OFFLINE"], "1");
+    let activation = activation_for(&plans, root, cache).unwrap();
+    for plan in &plans {
+        assert_eq!(
+            activation.targets[&plan.target]["VIRTUAL_ENV"],
+            format!("/checkout/{}/.venv", plan.target.root)
+        );
+    }
+    assert!(activation_for(&[plans[0].clone(), plans[0].clone()], root, cache).is_err());
+}

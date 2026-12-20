@@ -24,9 +24,17 @@ def summarize(run: dict, jobs: list[dict], cache_state: str) -> dict:
         "elapsed_seconds": seconds(started, finished),
         "summed_job_seconds": sum(seconds(job["started_at"], job["completed_at"]) for job in jobs),
         "first_failure_seconds": seconds(started, min(failures)) if failures else None,
-        "candidate_build_count": sum("build candidate (" in job["name"] for job in jobs),
+        "candidate_build_count": sum(
+            step["name"] in ("Build the checkout CLI", "Build the PR CLI and executor")
+            and step.get("conclusion") not in ("skipped", "cancelled")
+            for job in jobs for step in job["steps"]
+        ),
         "jobs": [{"name": job["name"], "conclusion": job["conclusion"],
-                  "seconds": seconds(job["started_at"], job["completed_at"])} for job in jobs],
+                  "seconds": seconds(job["started_at"], job["completed_at"]),
+                  "steps": [{"name": step["name"], "conclusion": step["conclusion"],
+                             "seconds": seconds(step["started_at"], step["completed_at"])}
+                            for step in job["steps"] if step.get("started_at") and step.get("completed_at")
+                            and step.get("conclusion") != "skipped"]} for job in jobs],
     }
 
 

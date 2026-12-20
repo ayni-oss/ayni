@@ -23,10 +23,6 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     let status_ok = output.status.success();
     let stdout = String::from_utf8_lossy(&output.stdout);
 
-    let re = Regex::new(r"^(\d+)\s+(\S+)\s+(\S+)\s+(.+):(\d+):\d+$").map_err(|error| {
-        CollectorError::Adapter(format!("failed to compile gocyclo parser regex: {error}"))
-    })?;
-
     let mut offenders = Vec::<ComplexityOffender>::new();
     let mut measured_functions = 0_u64;
     let mut max_fn_cyclomatic = 0.0_f64;
@@ -38,25 +34,13 @@ pub fn collect(context: &RunContext) -> CollectorResult {
         if trimmed.is_empty() {
             continue;
         }
-        let Some(caps) = re.captures(trimmed) else {
-            continue;
-        };
-        let complexity = caps
-            .get(1)
-            .and_then(|value| value.as_str().parse::<f64>().ok())
-            .unwrap_or(0.0);
-        let function = caps
-            .get(3)
-            .map(|value| value.as_str().to_string())
-            .unwrap_or_else(|| String::from("<function>"));
-        let raw_file = caps
-            .get(4)
-            .map(|value| value.as_str())
-            .unwrap_or("<unknown>");
-        let line_number = caps
-            .get(5)
-            .and_then(|value| value.as_str().parse::<u64>().ok())
-            .unwrap_or(1);
+        if !status_ok {
+            break;
+        }
+        let (complexity, function, raw_file, line_number) =
+            parse_measurement(trimmed).ok_or_else(|| {
+                CollectorError::Adapter("gocyclo produced an unrecognized measurement".into())
+            })?;
         let file = to_repo_relative_path(
             &context.repo_root,
             &resolve_reported_path(context, raw_file),
@@ -77,7 +61,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
             offenders.push(ComplexityOffender {
                 file,
                 line: line_number,
-                function,
+                function: function.to_string(),
                 cyclomatic: complexity,
                 cognitive: None,
                 level,
@@ -131,6 +115,19 @@ pub fn collect(context: &RunContext) -> CollectorResult {
         budget: Budget::Complexity(budget),
         offenders: Offenders::Complexity(offenders),
     })
+}
+
+fn parse_measurement(line: &str) -> Option<(f64, &str, &str, u64)> {
+    static MEASUREMENT: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+        Regex::new(r"^([0-9]+)\s+\S+\s+(\S+)\s+(.+):([0-9]+):[0-9]+$").expect("gocyclo pattern")
+    });
+    let fields = MEASUREMENT.captures(line)?;
+    Some((
+        fields[1].parse::<u64>().ok()? as f64,
+        fields.get(2)?.as_str(),
+        fields.get(3)?.as_str(),
+        fields[4].parse().ok()?,
+    ))
 }
 
 fn classify_complexity(
@@ -197,6 +194,16 @@ mod tests {
             complexity_args(&context),
             vec![String::from("/repo/internal/api/handler.go")]
         );
+    }
+
+    #[test]
+    fn gocyclo_requires_an_actual_measurement_and_position() {
+        assert_eq!(
+            super::parse_measurement("13 api (*Store).Add app data/db.go:17:8"),
+            Some((13.0, "(*Store).Add", "app data/db.go", 17))
+        );
+        assert_eq!(super::parse_measurement("not a score"), None);
+        assert_eq!(super::parse_measurement("13 api func app.go:14"), None);
     }
 
     #[test]

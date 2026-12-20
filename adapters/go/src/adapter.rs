@@ -144,13 +144,24 @@ impl LanguageAdapter for GoAdapter {
         scope: &Scope,
         offender: OffenderIdentity<'_>,
     ) -> VerificationTarget {
-        target_for_finding(
+        let mut target = target_for_finding(
             kind,
             self.verification_selector_support(kind),
             scope,
             offender,
             DependencySource::Package,
-        )
+        );
+        // Go test JSON identifies a completed test by import path and name.
+        if let OffenderIdentity::Test(failure) = offender
+            && failure.test_name.is_some()
+            && let Some(package) = failure.file.as_deref()
+            && !package.is_empty()
+            && !package.starts_with('-')
+            && !package.ends_with(".go")
+        {
+            target.package = Some(package.to_string());
+        }
+        target
     }
 }
 

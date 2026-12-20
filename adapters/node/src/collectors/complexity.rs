@@ -8,7 +8,6 @@ use ayni_core::{
 };
 use regex::Regex;
 use serde_json::Value as JsonValue;
-use std::path::Path;
 
 pub fn collect(context: &RunContext) -> CollectorResult {
     let config =
@@ -22,11 +21,12 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     let target = complexity_target(context);
     // Do not inherit a repository rule (or its absence): complexity policy is
     // Ayni-owned evidence. ESLint's flat-config lookup is disabled and the
-    // policy warn threshold is injected as an error rule so every function at
-    // or above that boundary is reported. A cataloged TypeScript parser is
+    // largest integer below the warn threshold is the ESLint maximum, so functions at
+    // or above that boundary are reported. A cataloged TypeScript parser is
     // selected explicitly so JavaScript and TypeScript evidence do not depend
     // on repository ESLint configuration.
-    let rule = format!(r#"complexity: ["error", {}]"#, cyclomatic.warn);
+    let maximum = (cyclomatic.warn.ceil() - 1.0).max(0.0);
+    let rule = format!(r#"complexity: ["error", {maximum}]"#);
     let output = run_tool(
         context,
         "eslint",
@@ -52,8 +52,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     let entries = report
         .as_ref()
         .and_then(JsonValue::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .map_or(&[][..], Vec::as_slice);
 
     let re_complexity =
         Regex::new(r"complexity of (\d+)").map_err(|e| CollectorError::Adapter(e.to_string()))?;
@@ -66,12 +65,14 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     let mut measurement_error = false;
 
     for item in entries {
-        let file = item
-            .get("filePath")
-            .and_then(JsonValue::as_str)
-            .map(|value| to_repo_relative_path(&context.repo_root, Path::new(value)))
-            .unwrap_or_else(|| String::from("<unknown>"));
+        let Some(path) = item.get("filePath").and_then(JsonValue::as_str) else {
+            measurement_error = true;
+            continue;
+        };
+        let file =
+            to_repo_relative_path(&context.repo_root, &context.execution.exec_cwd.join(path));
         let Some(messages) = item.get("messages").and_then(JsonValue::as_array) else {
+            measurement_error = true;
             continue;
         };
         for message in messages {
@@ -79,7 +80,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
                 .get("ruleId")
                 .and_then(JsonValue::as_str)
                 .unwrap_or_default();
-            if !rule_id.contains("complexity") {
+            if rule_id != "complexity" {
                 // Parser/configuration errors do not have the complexity rule
                 // id. They mean ESLint could not produce policy evidence.
                 measurement_error = true;
@@ -89,11 +90,15 @@ pub fn collect(context: &RunContext) -> CollectorResult {
                 .get("message")
                 .and_then(JsonValue::as_str)
                 .unwrap_or("complexity threshold violated");
-            let complexity_value = re_complexity
+            let Some(complexity_value) = re_complexity
                 .captures(raw_message)
                 .and_then(|caps| caps.get(1))
-                .and_then(|m| m.as_str().parse::<f64>().ok())
-                .unwrap_or(cyclomatic.fail + 1.0);
+                .and_then(|m| m.as_str().parse::<u64>().ok())
+                .map(|value| value as f64)
+            else {
+                measurement_error = true;
+                continue;
+            };
             measured_functions += 1;
             max_fn_cyclomatic = max_fn_cyclomatic.max(complexity_value);
 
@@ -140,7 +145,10 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     // ESLint exits non-zero for the injected warn-boundary rule, so its exit
     // status is not the policy verdict. It remains authoritative for output
     // that cannot be attributed to complexity (parse/configuration failures).
-    let unmeasurable = report_missing || measurement_error;
+    let unmeasurable = report_missing
+        || measurement_error
+        || !matches!(output.status.code(), Some(0 | 1))
+        || (!output.status.success() && measured_functions == 0);
     let pass = fail_count == 0 && !unmeasurable;
     let failure = unmeasurable.then(|| {
         setup_failure(

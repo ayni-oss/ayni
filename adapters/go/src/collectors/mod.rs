@@ -1,6 +1,7 @@
 mod complexity;
 mod coverage;
 mod deps;
+mod mutation;
 mod size;
 mod test;
 mod util;
@@ -35,7 +36,11 @@ impl SignalCollector for GoCollector {
             }
             SignalKind::Complexity => vec![String::from("gocyclo")],
             SignalKind::Deps => vec![String::from("go")],
-            SignalKind::Size | SignalKind::Mutation => Vec::new(),
+            SignalKind::Mutation => vec![
+                override_command.unwrap_or_else(|| "gremlins".into()),
+                "go".into(),
+            ],
+            SignalKind::Size => Vec::new(),
         }
     }
 
@@ -87,9 +92,7 @@ impl SignalCollector for GoCollector {
             SignalKind::Size => size::collect(context).map_err(CollectorError::Adapter),
             SignalKind::Complexity => complexity::collect(context),
             SignalKind::Deps => deps::collect(context),
-            SignalKind::Mutation => Err(CollectorError::Adapter(String::from(
-                "mutation is not supported for Go targets",
-            ))),
+            SignalKind::Mutation => mutation::collect(context),
         };
         finish_collection(Language::Go, kind, context, result)
     }
@@ -147,6 +150,7 @@ command = "custom-go-coverage"
     }
 
     #[test]
+    #[ignore = "subprocess fixture for configured_timeout_is_failed_row"]
     fn controlled_timeout_child() {
         std::thread::sleep(Duration::from_secs(2));
     }
@@ -176,7 +180,7 @@ command = "custom-go-coverage"
     }
 
     #[test]
-    fn mutation_is_rejected_without_invoking_a_tool() {
+    fn mutation_requires_gremlins_and_the_go_toolchain() {
         let policy: AyniPolicy = toml::from_str(
             r#"
 [checks]
@@ -199,11 +203,10 @@ enabled = ["go"]
             debug: false,
         };
 
-        let error = GoCollector
-            .collect(SignalKind::Mutation, &context)
-            .expect_err("Go mutation must be rejected");
-        assert_eq!(error.language, Language::Go);
-        assert_eq!(error.message, "mutation is not supported for Go targets");
+        assert_eq!(
+            GoCollector.required_host_executables(SignalKind::Mutation, &context),
+            ["gremlins", "go"]
+        );
     }
 
     #[test]
@@ -394,6 +397,7 @@ exit 1
         let program = executable.display().to_string();
         let args = [
             String::from("collectors::tests::controlled_timeout_child"),
+            String::from("--ignored"),
             String::from("--exact"),
             String::from("--nocapture"),
         ];

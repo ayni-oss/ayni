@@ -83,11 +83,17 @@ fn append_test_selection(
     args: &mut Vec<String>,
 ) {
     if let Some(file) = &context.scope.file {
+        let file = context
+            .scope
+            .path
+            .as_ref()
+            .and_then(|root| file.strip_prefix(&format!("{root}/")))
+            .unwrap_or(file);
         args.push(
             selection
                 .name
                 .as_ref()
-                .map_or_else(|| file.clone(), |name| format!("{file}::{name}")),
+                .map_or_else(|| file.to_string(), |name| format!("{file}::{name}")),
         );
         return;
     }

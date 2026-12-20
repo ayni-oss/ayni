@@ -18,9 +18,13 @@ impl ImpactCapability for KotlinImpactCapability {
             selected_checks: Vec::new(),
             uncertainties: Vec::new(),
         };
+        let boundary = ayni_adapters_common::impact::governing_workspace(
+            request,
+            &["settings.gradle", "settings.gradle.kts"],
+        );
         let relevant = request.changes.iter().any(|change| {
             change_paths(change).any(|path| {
-                path_in_root(path, &request.configured_root)
+                path_in_root(path, boundary)
                     || is_governing_ancestor_input(path, &request.configured_root)
             })
         });
@@ -94,6 +98,37 @@ fn path_in_root(path: &str, configured_root: &str) -> bool {
 mod tests {
     use super::*;
     use ayni_core::{ChangeKind, ChangedPath, SignalKind};
+
+    #[test]
+    fn sibling_change_broadens_under_the_shared_controller() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("ws/app")).unwrap();
+        std::fs::write(root.join("ws/settings.gradle"), "").unwrap();
+        let mut request = ImpactRequest::new(
+            root,
+            Language::Kotlin,
+            "ws/app".into(),
+            vec![ChangedPath {
+                kind: ChangeKind::Modified,
+                path: "ws/library/source".into(),
+                previous_path: None,
+            }],
+            [SignalKind::Test],
+        )
+        .unwrap();
+        let plan = KotlinImpactCapability.analyze(&request).unwrap();
+        assert_eq!(plan.selected_checks.len(), 1);
+        assert_eq!(plan.selected_checks[0].configured_root, "ws/app");
+        request.changes[0].path = "other/library/source".into();
+        assert!(
+            KotlinImpactCapability
+                .analyze(&request)
+                .unwrap()
+                .selected_checks
+                .is_empty()
+        );
+    }
 
     #[test]
     fn relevant_change_is_deterministic_and_records_missing_topology() {
