@@ -31,6 +31,8 @@ struct CoverageSummary {
 }
 
 pub fn collect(context: &RunContext) -> CollectorResult {
+    let scoped = super::work::pytest_context(context);
+    let context = &scoped;
     let coverage_path =
         prepare_report_path(context, "coverage.json").map_err(CollectorError::Adapter)?;
     let (program, args) = coverage_command(context, None, &coverage_path);
@@ -50,6 +52,8 @@ where
 {
     let test_path =
         prepare_report_path(context, "pytest-report.json").map_err(CollectorError::Adapter)?;
+    let scoped = super::work::pytest_context(context);
+    let context = &scoped;
     let coverage_path =
         prepare_report_path(context, "coverage.json").map_err(CollectorError::Adapter)?;
     let (program, args) = coverage_command(context, Some(&test_path), &coverage_path);

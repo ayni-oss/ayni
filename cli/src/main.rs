@@ -7,6 +7,7 @@ mod application;
 mod application_error;
 mod args;
 mod artifact_compare;
+mod ci;
 mod contract;
 mod discovery;
 mod environment;
@@ -19,6 +20,7 @@ mod init;
 mod policy;
 mod prebuilt_runtime;
 mod registry;
+mod storage;
 mod tooling;
 mod ui;
 mod verification_command;
@@ -38,15 +40,24 @@ fn dispatch(operation: application::Operation) -> ExitCode {
     use application::Operation;
 
     match operation {
-        Operation::ValidateSeeds => validate_seeds(),
-        Operation::PreparedExec(command) => prebuilt_runtime::exec_prepared(command),
-        Operation::Init(operation) => init::run(operation, &build_registry()),
+        operation @ (Operation::ValidateSeeds
+        | Operation::VerifyRuntime
+        | Operation::PreparedExec(_)) => dispatch_runtime(operation),
+        operation @ (Operation::Init(_) | Operation::CiSetup(_) | Operation::AgentsSync(_)) => {
+            dispatch_setup(operation)
+        }
         Operation::EnvCertify(operation) => environment_certify::run(operation),
         operation @ (Operation::Check(_) | Operation::Verify(_) | Operation::ImpactRun(_)) => {
             dispatch_analysis(operation)
         }
         Operation::ImpactShow(operation) => impact::show(operation),
+        Operation::Storage {
+            repo_root,
+            output,
+            action,
+        } => storage::run(&repo_root, output, action),
         operation @ (Operation::EnvShow(_)
+        | Operation::EnvLockCheck(_)
         | Operation::EnvLock(_)
         | Operation::EnvDoctor(_)
         | Operation::EnvBuild(_)
@@ -54,7 +65,6 @@ fn dispatch(operation: application::Operation) -> ExitCode {
         | Operation::EnvPrune(_)) => dispatch_environment(operation),
         Operation::ContractShow(operation) => dispatch_contract(operation),
         Operation::ToolsReconcile(operation) => tooling::run(operation, &build_registry()),
-        Operation::AgentsSync(operation) => agents_sync(&operation.repo_root),
         Operation::VerifyList(operation) => verification_list::run(&operation.artifact),
         Operation::ResultsCompare(operation) => artifact_compare::run(
             &operation.baseline,
@@ -70,6 +80,26 @@ fn dispatch(operation: application::Operation) -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+    }
+}
+
+fn dispatch_runtime(operation: application::Operation) -> ExitCode {
+    use application::Operation;
+    match operation {
+        Operation::ValidateSeeds => validate_seeds(),
+        Operation::VerifyRuntime => prebuilt_runtime::verify_current(),
+        Operation::PreparedExec(command) => prebuilt_runtime::exec_prepared(command),
+        _ => unreachable!("expected runtime command"),
+    }
+}
+
+fn dispatch_setup(operation: application::Operation) -> ExitCode {
+    use application::Operation;
+    match operation {
+        Operation::Init(operation) => init::run(operation, &build_registry()),
+        Operation::CiSetup(operation) => ci::run(operation, &build_registry()),
+        Operation::AgentsSync(operation) => agents_sync(&operation.repo_root),
+        _ => unreachable!("dispatch_setup received a non-setup operation"),
     }
 }
 
@@ -100,6 +130,7 @@ fn dispatch_check(operation: application::CheckOperation) -> ExitCode {
         AnalyzeOptions {
             output_mode: output_arg(operation.output),
             debug: operation.debug,
+            keep_work: operation.keep_work,
         },
     ) {
         Ok(outcome) => crate::application_error::outcome_exit(outcome),
@@ -127,6 +158,7 @@ fn dispatch_environment(operation: application::Operation) -> ExitCode {
     let registry = build_registry();
     match operation {
         Operation::EnvShow(operation) => environment::show(operation, &registry),
+        Operation::EnvLockCheck(operation) => environment_backend::check_lock(operation, &registry),
         Operation::EnvLock(operation) => environment_lock::run(operation, &registry),
         Operation::EnvDoctor(operation) => environment_backend::doctor(operation, &registry),
         Operation::EnvBuild(operation) => environment_backend::build(operation, &registry),
@@ -164,6 +196,7 @@ fn run_verify_operation(operation: application::VerifyOperation) -> ExitCode {
         root: operation.root,
         output_mode: output_arg(operation.output),
         debug: operation.debug,
+        keep_work: operation.keep_work,
     };
     match verify::run(request) {
         Ok(outcome) => crate::application_error::outcome_exit(outcome),

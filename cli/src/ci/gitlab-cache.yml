@@ -1,0 +1,10 @@
+  variables:
+    AYNI_CACHE_POLICY: pull
+  cache:
+    key:
+      prefix: "ayni-@VERSION@-$CI_RUNNER_ID-$CI_COMMIT_REF_PROTECTED"
+      files:
+        - .ayni.lock
+    policy: $AYNI_CACHE_POLICY
+    paths:
+      - .ayni/ci-cache/

@@ -1,8 +1,11 @@
-//! Minimal XML attribute extraction shared by report parsers.
+//! XML structure and attribute extraction shared by report parsers.
 //!
 //! These helpers are deliberately small: adapters parse fixed, tool-generated
 //! report formats (JUnit, JaCoCo, PIT, Checkstyle). They are not a general
-//! XML parser and do not handle namespaces or CDATA.
+//! XML parser and do not resolve namespaces or external entities.
+
+mod document;
+pub use document::{XmlDocument, XmlElement};
 
 use std::collections::BTreeMap;
 

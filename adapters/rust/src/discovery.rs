@@ -33,7 +33,7 @@ pub fn discover_project_roots(repo_root: &Path) -> ProjectDiscovery {
     }
 }
 
-fn cargo_manifest_has_table(path: &Path, table: &str) -> bool {
+pub(crate) fn cargo_manifest_has_table(path: &Path, table: &str) -> bool {
     let Ok(content) = fs::read_to_string(path) else {
         return false;
     };

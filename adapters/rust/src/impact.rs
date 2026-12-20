@@ -95,23 +95,21 @@ fn classify_path(
             format!("{path} is a governing Rust runtime or Cargo input"),
         );
     }
-    if let Some(local) = path_in_target(path, topology_prefix) {
-        if is_manifest(&local) {
-            return PathImpact::Broad(
-                ImpactUncertaintyKind::TopologyChanged,
-                format!("{path} changed Cargo topology"),
-            );
-        }
-        if is_configuration_input(&local) {
-            return PathImpact::Broad(
-                ImpactUncertaintyKind::ConfigurationChanged,
-                format!("{path} is a configuration-sensitive Rust input"),
-            );
-        }
-    }
-    let Some(local) = path_in_target(path, &request.configured_root) else {
+    let Some(local) = path_in_target(path, topology_prefix) else {
         return PathImpact::Irrelevant;
     };
+    if is_manifest(&local) {
+        return PathImpact::Broad(
+            ImpactUncertaintyKind::TopologyChanged,
+            format!("{path} changed Cargo topology"),
+        );
+    }
+    if is_configuration_input(&local) {
+        return PathImpact::Broad(
+            ImpactUncertaintyKind::ConfigurationChanged,
+            format!("{path} is a configuration-sensitive Rust input"),
+        );
+    }
     if !local.ends_with(".rs") {
         return PathImpact::Irrelevant;
     }
@@ -138,7 +136,16 @@ fn add_package_checks(
     affected: &BTreeSet<String>,
     result: &mut ImpactContribution,
 ) {
+    // Resolve ownership across the workspace first. A configured consumer
+    // must be checked when a sibling dependency changes. Do not schedule
+    // unrelated siblings merely because they share the same workspace.
+    let directly_changed = affected
+        .iter()
+        .any(|name| contains_path(&request.configured_root, &packages[name].dir));
     for package in reverse_closure(packages, affected) {
+        if !directly_changed && packages[&package].dir != request.configured_root {
+            continue;
+        }
         for signal in &request.enabled_signals {
             let reason = package_reason(&package, affected.contains(&package));
             match signal {
@@ -163,6 +170,13 @@ fn add_package_checks(
 fn add_file_checks(request: &ImpactRequest, result: &mut ImpactContribution) {
     let mut broad = false;
     for change in &request.changes {
+        if change.kind == ChangeKind::Renamed
+            && let Some(previous) = change.previous_path.as_deref()
+            && let Some(old) = path_in_target(previous, &request.configured_root)
+            && old.ends_with(".rs")
+        {
+            broad = true;
+        }
         let Some(local) = path_in_target(&change.path, &request.configured_root) else {
             continue;
         };
@@ -349,7 +363,9 @@ fn packages(
             ManifestClassification::Virtual => {}
             ManifestClassification::Nonmember(dir) => nonmember_dirs.push(dir),
             ManifestClassification::Member(name, package) => {
-                output.insert(name, package);
+                if output.insert(name.clone(), package).is_some() {
+                    return Err(format!("ambiguous duplicate workspace package {name}"));
+                }
             }
         }
     }
@@ -702,6 +718,15 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(selected, BTreeSet::from(["a", "b", "c"]));
         assert!(contribution.uncertainties.is_empty());
+        let mut consumer = request;
+        consumer.configured_root = "c".into();
+        let scoped = RustImpactCapability.analyze(&consumer).unwrap();
+        assert_eq!(scoped.selected_checks.len(), 1);
+        assert_eq!(scoped.selected_checks[0].package.as_deref(), Some("c"));
+        assert_eq!(
+            scoped.selected_checks[0].configured_root,
+            consumer.configured_root
+        );
     }
 
     #[test]

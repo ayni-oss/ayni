@@ -26,6 +26,13 @@ fn result(result: Result<String, ayni_environment::BackendError>) -> ExitCode {
     }
 }
 
+pub(crate) fn check_lock(operation: RepositoryOperation, registry: &AdapterRegistry) -> ExitCode {
+    result(
+        current_plan(&operation.repo_root, registry)
+            .map(|_| String::from("environment lock is current")),
+    )
+}
+
 pub(crate) fn doctor(operation: RepositoryOperation, registry: &AdapterRegistry) -> ExitCode {
     result((|| {
         let (root, plan) = current_plan(&operation.repo_root, registry)?;
@@ -159,7 +166,7 @@ pub(crate) fn prune(operation: EnvPruneOperation, registry: &AdapterRegistry) ->
     }
 }
 
-fn current_plan(
+pub(crate) fn current_plan(
     repo_root: &Path,
     registry: &AdapterRegistry,
 ) -> Result<(std::path::PathBuf, EnvironmentPlan), ayni_environment::BackendError> {
@@ -189,7 +196,7 @@ fn current_plan(
     Ok((root, plan))
 }
 
-fn dependency_preparations(
+pub(crate) fn dependency_preparations(
     repo_root: &Path,
     registry: &AdapterRegistry,
     plan: &EnvironmentPlan,

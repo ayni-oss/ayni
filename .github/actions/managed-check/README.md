@@ -41,3 +41,10 @@ Run its launcher tests with:
 ```sh
 python3 -m unittest discover -s .github/actions/managed-check -p 'test_*.py'
 ```
+
+For this repository's PR workflow, the checkout CLI verifies the lock before
+building any executor. The action compares the CLI bytes and probes a matching
+runtime on a read-only mount without restoring dependencies. It builds an
+executor on a miss, pins it by digest in a runner-local registry and prepares
+dependencies once for the check. Only trusted runs on main save Cargo and
+BuildKit caches. PRs can restore those caches. Release builds are separate.

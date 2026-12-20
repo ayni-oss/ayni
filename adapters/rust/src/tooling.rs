@@ -25,6 +25,13 @@ pub static RUST_TOOLS: &[ManagedToolSpec] = &[
             provider: "cargo-install",
         },
     },
+    ManagedToolSpec {
+        catalog_name: "cargo-mutants",
+        baseline: ToolBaseline::Exact("27.0.0"),
+        integration: ToolIntegration::Isolated {
+            provider: "cargo-install",
+        },
+    },
 ];
 
 pub(crate) struct Reconciliation;

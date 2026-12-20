@@ -1254,7 +1254,7 @@ mod tests {
                 .iter()
                 .map(|tool| tool.tool.as_str())
                 .collect::<Vec<_>>(),
-            ["cargo-llvm-cov", "rust-code-analysis-cli"]
+            ["cargo-llvm-cov", "cargo-mutants", "rust-code-analysis-cli"]
         );
         assert_eq!(
             tools

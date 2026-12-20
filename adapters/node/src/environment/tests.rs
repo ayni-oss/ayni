@@ -220,20 +220,53 @@ fn conflicts_include_values_and_absent_tools_require_checkout_change() {
 }
 
 #[test]
-fn unavailable_mutation_does_not_contribute_signal_tools() {
+fn mutation_uses_only_project_locked_stryker_and_vitest() {
+    use crate::environment_resolution::NodeEnvironmentResolutionCapability;
+    use ayni_core::{
+        EnvironmentResolutionCapability, EnvironmentResolutionRequest, ToolVersionAuthority,
+    };
+
     let fixture = TempDir::new().expect("fixture");
+    fs::write(fixture.path().join(".node-version"), "26.13.0\n").unwrap();
     fs::write(
         fixture.path().join("package.json"),
-        r#"{"engines":{"node":">=20"}}"#,
+        include_str!("../../tests/fixtures/tooling/stryker/package.json"),
     )
-    .expect("manifest");
-    fs::write(fixture.path().join("package-lock.json"), "{}").expect("lock");
+    .unwrap();
+    fs::write(
+        fixture.path().join("package-lock.json"),
+        r#"{"lockfileVersion":3,"packages":{
+            "node_modules/@stryker-mutator/core":{"version":"10.2.0"},
+            "node_modules/@stryker-mutator/vitest-runner":{"version":"10.2.0"},
+            "node_modules/vitest":{"version":"5.0.1"}
+        }}"#,
+    )
+    .unwrap();
 
     let contribution = NodeEnvironmentCapability
         .discover(&request(fixture.path(), ".", vec![SignalKind::Mutation]))
         .expect("discovery");
-
-    assert!(contribution.target().signal_tools.is_empty());
+    let resolution = EnvironmentResolutionRequest::new(
+        fixture.path().to_path_buf(),
+        contribution.target().clone(),
+    )
+    .unwrap();
+    let target = NodeEnvironmentResolutionCapability
+        .resolve(&resolution)
+        .expect("native lock");
+    assert_eq!(target.signal_tools.len(), 3);
+    for tool in target.signal_tools {
+        assert_eq!(tool.version_authority, ToolVersionAuthority::ProjectLocked);
+        assert_eq!(tool.signals, [SignalKind::Mutation]);
+        assert_eq!(tool.source.kind, "node_npm_lock_tool");
+        assert!(!tool.modifies_checkout);
+        let version = if tool.tool == "vitest" {
+            "5.0.1"
+        } else {
+            "10.2.0"
+        };
+        assert_eq!(tool.version, VersionRequirement::exact(version).unwrap());
+    }
 }
 
 #[test]
