@@ -11,13 +11,21 @@ pub(crate) enum OutputFormat {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Operation {
     ValidateSeeds,
+    VerifyRuntime,
     PreparedExec(Vec<String>),
     Init(InitOperation),
+    CiSetup(CiSetupOperation),
     EnvShow(EnvShowOperation),
     EnvDoctor(RepositoryOperation),
     EnvLock(EnvLockOperation),
+    EnvLockCheck(RepositoryOperation),
     EnvBuild(EnvBuildOperation),
     EnvCertify(EnvCertifyOperation),
+    Storage {
+        repo_root: PathBuf,
+        output: OutputFormat,
+        action: StorageAction,
+    },
     EnvStorage(EnvStorageOperation),
     EnvPrune(EnvPruneOperation),
     ContractShow(ContractOperation),
@@ -36,6 +44,28 @@ pub(crate) enum Operation {
 pub(crate) struct InitOperation {
     pub repo_root: PathBuf,
     pub write: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CiProvider {
+    Github,
+    Gitlab,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SetupMode {
+    Preview,
+    Write,
+    Check,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CiSetupOperation {
+    pub repo_root: PathBuf,
+    pub provider: CiProvider,
+    pub mode: SetupMode,
+    pub image: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -83,6 +113,7 @@ pub(crate) struct CheckOperation {
     pub config: PathBuf,
     pub output: OutputFormat,
     pub debug: bool,
+    pub keep_work: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -101,6 +132,7 @@ pub(crate) struct VerifyOperation {
     pub name: Option<String>,
     pub output: OutputFormat,
     pub debug: bool,
+    pub keep_work: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -109,6 +141,7 @@ pub(crate) struct ImpactOperation {
     pub base: String,
     pub output: OutputFormat,
     pub debug: bool,
+    pub keep_work: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -145,4 +178,11 @@ pub(crate) struct EnvCertifyOperation {
     pub key_id: String,
     pub signing_key_file: PathBuf,
     pub output: PathBuf,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StorageAction {
+    Inspect,
+    Preview,
+    Apply,
 }

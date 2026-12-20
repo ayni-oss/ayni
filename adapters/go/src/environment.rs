@@ -908,6 +908,38 @@ mod tests {
     }
 
     #[test]
+    fn mutation_provisions_the_isolated_gremlins_binary_only_when_requested() {
+        let repo = TempDir::new().unwrap();
+        module(repo.path(), "example.org/mutation", "1.26");
+        let contribution = assert_environment_capability_conformance(
+            &GoEnvironmentCapability,
+            &request(&repo, ".", vec![SignalKind::Mutation]),
+        )
+        .unwrap();
+        let tools = &contribution.target().signal_tools;
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].tool, "gremlins");
+        assert_eq!(
+            tools[0].version,
+            VersionRequirement::exact("0.6.0").unwrap()
+        );
+        assert_eq!(
+            tools[0].provider,
+            "go:github.com/go-gremlins/gremlins/cmd/gremlins"
+        );
+        assert_eq!(tools[0].scope, ToolInstallationScope::Isolated);
+        assert!(!tools[0].modifies_checkout);
+        let ordinary = GoEnvironmentCapability
+            .discover(&request(
+                &repo,
+                ".",
+                vec![SignalKind::Test, SignalKind::Coverage],
+            ))
+            .unwrap();
+        assert!(ordinary.target().signal_tools.is_empty());
+    }
+
+    #[test]
     fn warns_when_a_containing_workspace_does_not_own_the_target() {
         let repo = TempDir::new().expect("repo");
         module(&repo.path().join("api"), "example.com/api", "1.22");

@@ -17,6 +17,11 @@ pub static GO_CATALOG: &[CatalogEntry] = &[
         for_signals: &[SignalKind::Complexity],
         opt_in: false,
     },
+    CatalogEntry {
+        name: "gremlins",
+        for_signals: &[SignalKind::Mutation],
+        opt_in: true,
+    },
 ];
 
 #[cfg(test)]
@@ -25,11 +30,9 @@ mod tests {
     use ayni_core::SignalKind;
 
     #[test]
-    fn does_not_advertise_mutation_tools() {
-        assert!(
-            GO_CATALOG
-                .iter()
-                .all(|entry| !entry.for_signals.contains(&SignalKind::Mutation))
-        );
+    fn mutation_requires_opt_in() {
+        assert!(GO_CATALOG.iter().any(|entry| entry.name == "gremlins"
+            && entry.opt_in
+            && entry.for_signals == [SignalKind::Mutation]));
     }
 }

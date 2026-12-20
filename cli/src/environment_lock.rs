@@ -40,9 +40,35 @@ fn lock(
     registry: &AdapterRegistry,
 ) -> Result<(PathBuf, EnvironmentLock, bool), LockError> {
     let prepared = prepare_lock(operation, registry)?;
+    let (lock, serialized) = resolve_lock(operation, &prepared, registry)?;
+    let changed = persist_if_changed(
+        &prepared.destination,
+        prepared.existing.as_deref(),
+        &serialized,
+    )?;
+    Ok((prepared.destination, lock, changed))
+}
+
+/// CI setup publishes a newly resolved lock with create-only semantics.
+pub(crate) fn resolve_new(
+    operation: &EnvLockOperation,
+    registry: &AdapterRegistry,
+) -> Result<String, LockError> {
+    let prepared = prepare_lock(operation, registry)?;
+    if prepared.existing.is_some() {
+        return Err(LockError::input("environment lock appeared during setup"));
+    }
+    resolve_lock(operation, &prepared, registry).map(|(_, json)| json)
+}
+
+fn resolve_lock(
+    operation: &EnvLockOperation,
+    prepared: &PreparedLock,
+    registry: &AdapterRegistry,
+) -> Result<(EnvironmentLock, String), LockError> {
     let resolved_plan = resolve_plan(&prepared.plan, &prepared.repo_root, registry)?;
     let mise_version = mise_version(&prepared.repo_root)?;
-    ensure_prepared_snapshot(&prepared, registry)?;
+    ensure_prepared_snapshot(prepared, registry)?;
     let source_digests = merge_source_digests(
         &resolved_plan,
         &prepared.repo_root,
@@ -58,13 +84,8 @@ fn lock(
     let serialized = lock
         .canonical_json()
         .map_err(|error| LockError::execution(error.to_string()))?;
-    ensure_prepared_snapshot(&prepared, registry)?;
-    let changed = persist_if_changed(
-        &prepared.destination,
-        prepared.existing.as_deref(),
-        &serialized,
-    )?;
-    Ok((prepared.destination, lock, changed))
+    ensure_prepared_snapshot(prepared, registry)?;
+    Ok((lock, serialized))
 }
 
 struct PreparedLock {

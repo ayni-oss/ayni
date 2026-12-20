@@ -1,4 +1,4 @@
-use ayni_adapters_common::collector::{CollectorResult, CoverageBackedTestResult};
+use ayni_adapters_common::collector::{CollectorError, CollectorResult, CoverageBackedTestResult};
 use ayni_adapters_common::exec::{
     format_command, run_command_for_context_streaming_structured,
     run_command_for_context_structured,
@@ -12,7 +12,8 @@ use ayni_core::{
 use serde_json::Value as JsonValue;
 
 pub fn collect(context: &RunContext) -> CollectorResult {
-    let (program, args, engine_label) = coverage_command(context);
+    let (program, args, engine_label) =
+        coverage_command(context).map_err(CollectorError::Adapter)?;
     let output = run_command_for_context_structured(context, &program, &args)?;
     Ok(build_coverage_row(
         context,
@@ -27,7 +28,8 @@ pub fn collect_with_test_lines<F>(context: &RunContext, on_line: F) -> CoverageB
 where
     F: FnMut(&str),
 {
-    let (program, args, engine_label) = coverage_command(context);
+    let (program, args, engine_label) =
+        coverage_command(context).map_err(CollectorError::Adapter)?;
     let runner = format_command(&program, &args);
     let output = run_command_for_context_streaming_structured(context, &program, &args, on_line)?;
     let combined_test_output = format!(
@@ -54,32 +56,32 @@ fn build_coverage_row(
     engine_label: String,
     output: &std::process::Output,
 ) -> SignalRow {
-    let (status, raw_line_percent, raw_branch_percent, report_failure) = if output.status.success()
-    {
-        match serde_json::from_slice::<JsonValue>(&output.stdout) {
-            Ok(payload) => {
-                let (line, branch) = find_coverage_percents(&payload);
-                (String::from("ok"), line, branch, None)
-            }
-            Err(error) => (
-                String::from("error"),
-                Some(f64::NAN),
-                Some(f64::NAN),
-                Some(CommandFailure {
-                    category: String::from("repo_setup_issue"),
-                    classification: String::from("unparseable_coverage_report"),
-                    command: engine_label.clone(),
-                    cwd: context.execution.exec_cwd.display().to_string(),
-                    exit_code: None,
-                    message: format!("failed to parse cargo llvm-cov coverage report: {error}"),
-                }),
-            ),
-        }
+    let mut report_failure = None;
+    let (raw_line_percent, raw_branch_percent) = if output.status.success() {
+        let parsed = serde_json::from_slice::<JsonValue>(&output.stdout)
+            .map_err(|error| format!("failed to parse cargo llvm-cov coverage report: {error}"))
+            .and_then(|payload| validated_totals(&payload));
+        parsed.unwrap_or_else(|message| {
+            report_failure = Some(CommandFailure {
+                category: String::from("repo_setup_issue"),
+                classification: String::from("unparseable_coverage_report"),
+                command: engine_label.clone(),
+                cwd: context.execution.exec_cwd.display().to_string(),
+                exit_code: None,
+                message,
+            });
+            (None, None)
+        })
     } else {
-        (String::from("error"), None, None, None)
+        (None, None)
     };
-    let line_percent = finite_percent(raw_line_percent);
-    let branch_percent = finite_percent(raw_branch_percent);
+    let status = if output.status.success() && report_failure.is_none() {
+        String::from("ok")
+    } else {
+        String::from("error")
+    };
+    let line_percent = raw_line_percent;
+    let branch_percent = raw_branch_percent;
     let percent = line_percent.or(branch_percent);
 
     let coverage_config = context.policy.rust.coverage.as_ref();
@@ -147,36 +149,25 @@ fn command_failure(
     }
 }
 
-fn coverage_command(context: &RunContext) -> (String, Vec<String>, String) {
-    if let Some(override_cmd) = context
+fn coverage_command(context: &RunContext) -> Result<(String, Vec<String>, String), String> {
+    let custom = context
         .policy
-        .tool_override_for(ayni_core::Language::Rust, SignalKind::Coverage)
-    {
-        let args = if override_cmd.args.is_empty() {
-            vec![
-                String::from("llvm-cov"),
-                String::from("--no-cfg-coverage"),
-                String::from("--workspace"),
-                String::from("--json"),
-                String::from("--summary-only"),
-            ]
-        } else {
-            override_cmd.args.clone()
-        };
-        let engine = format_command(&override_cmd.command, &args);
-        return (override_cmd.command.clone(), args, engine);
-    }
-    (
-        String::from("cargo"),
-        vec![
-            String::from("llvm-cov"),
-            String::from("--no-cfg-coverage"),
-            String::from("--workspace"),
-            String::from("--json"),
-            String::from("--summary-only"),
-        ],
-        String::from("cargo-llvm-cov"),
-    )
+        .tool_override_for(ayni_core::Language::Rust, SignalKind::Coverage);
+    let command = custom.map_or("cargo", |spec| &spec.command).to_string();
+    let args = if let Some(spec) = custom.filter(|spec| !spec.args.is_empty()) {
+        spec.args.clone()
+    } else {
+        let mut args = vec!["llvm-cov".into(), "--no-cfg-coverage".into()];
+        args.extend(super::default_cargo_scope(context, true)?);
+        args.extend(["--json".into(), "--summary-only".into()]);
+        args
+    };
+    let engine = if custom.is_some() || context.target_root != context.execution.exec_cwd {
+        format_command(&command, &args)
+    } else {
+        String::from("cargo-llvm-cov")
+    };
+    Ok((command, args, engine))
 }
 
 struct CoverageAssessment {
@@ -223,74 +214,41 @@ fn assess_coverage(
     }
 }
 
-fn finite_percent(value: Option<f64>) -> Option<f64> {
-    value.filter(|value| value.is_finite())
+fn validated_totals(value: &JsonValue) -> Result<(Option<f64>, Option<f64>), String> {
+    let (line, branch) = find_coverage_percents(value);
+    if line.is_none() && branch.is_none() {
+        return Err("cargo llvm-cov did not report line or branch coverage totals".into());
+    }
+    if [line, branch]
+        .into_iter()
+        .flatten()
+        .any(|v| !(0.0..=100.0).contains(&v))
+    {
+        return Err("cargo llvm-cov reported an invalid coverage percentage".into());
+    }
+    Ok((line, branch))
 }
 
 fn find_coverage_percents(value: &JsonValue) -> (Option<f64>, Option<f64>) {
-    // `cargo llvm-cov --json --summary-only` puts workspace rollups in `data[0].totals`.
-    // Recursing the tree visits `files` before `totals`, so we must read totals first.
-    if let Some(data) = value.get("data").and_then(JsonValue::as_array)
-        && let Some(first) = data.first()
-        && let Some(totals) = first.get("totals").and_then(JsonValue::as_object)
-    {
-        let line = percent_from_summary_bucket(totals, "lines");
-        let branch = percent_from_summary_bucket(totals, "branches");
-        return (line, branch);
-    }
-
-    let mut line_percent = None;
-    let mut branch_percent = None;
-    collect_coverage_percents(value, &mut line_percent, &mut branch_percent);
-    (line_percent, branch_percent)
-}
-
-fn percent_from_summary_bucket(
-    map: &serde_json::Map<String, JsonValue>,
-    bucket: &str,
-) -> Option<f64> {
-    map.get(bucket)
-        .and_then(JsonValue::as_object)
-        .and_then(|summary| summary.get("percent"))
-        .map(|percent| percent.as_f64().unwrap_or(f64::NAN))
-}
-
-fn collect_coverage_percents(
-    value: &JsonValue,
-    line_percent: &mut Option<f64>,
-    branch_percent: &mut Option<f64>,
-) {
-    match value {
-        JsonValue::Object(map) => {
-            if line_percent.is_none() {
-                // cargo-llvm-cov uses `lines.percent` / `branches.percent` (see `totals`, per-file `summary`).
-                *line_percent =
-                    read_percent(map, &["line_percent", "lines", "line"], &["percent", "pct"]);
-            }
-            if branch_percent.is_none() {
-                *branch_percent = read_percent(
-                    map,
-                    &["branch_percent", "branches", "branch"],
-                    &["percent", "pct"],
-                );
-            }
-            for nested in map.values() {
-                if line_percent.is_some() && branch_percent.is_some() {
-                    return;
-                }
-                collect_coverage_percents(nested, line_percent, branch_percent);
-            }
-        }
-        JsonValue::Array(items) => {
-            for item in items {
-                if line_percent.is_some() && branch_percent.is_some() {
-                    return;
-                }
-                collect_coverage_percents(item, line_percent, branch_percent);
-            }
-        }
-        _ => {}
-    }
+    // A file summary must never stand in for the configured target's totals.
+    let totals = match value.get("data") {
+        Some(data) => match data.as_array().map(Vec::as_slice) {
+            Some([record]) => record.get("totals"),
+            _ => None,
+        },
+        None => Some(value.get("totals").unwrap_or(value)),
+    };
+    let Some(map) = totals.and_then(JsonValue::as_object) else {
+        return (None, None);
+    };
+    (
+        read_percent(map, &["line_percent", "lines", "line"], &["percent", "pct"]),
+        read_percent(
+            map,
+            &["branch_percent", "branches", "branch"],
+            &["percent", "pct"],
+        ),
+    )
 }
 
 fn read_percent(
@@ -309,9 +267,8 @@ fn read_percent(
                         return Some(value.as_f64().unwrap_or(f64::NAN));
                     }
                 }
-            } else {
-                return Some(f64::NAN);
             }
+            return Some(f64::NAN);
         }
     }
     None
@@ -361,6 +318,60 @@ mod tests {
         let (line, branch) = find_coverage_percents(&payload);
         assert_eq!(line, Some(42.5));
         assert_eq!(branch, Some(12.25));
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_totals_even_without_thresholds() {
+        for report in [
+            json!({}),
+            json!({"data": []}),
+            json!({"data": [{"files":[{"summary":{"lines":{"percent":100}}}]}]}),
+            json!({"data": [{"totals":{"line_percent":1}}, {"totals":{"line_percent":100}}]}),
+            json!({"totals":{"lines":{"percent":-1}}}),
+            json!({"line_percent":101}),
+            json!({"line_percent":98,"branches":{}}),
+            json!({"line_percent":"100"}),
+        ] {
+            assert!(super::validated_totals(&report).is_err(), "{report}");
+        }
+        assert_eq!(
+            super::validated_totals(&json!({"line_percent":0})).unwrap(),
+            (Some(0.0), None)
+        );
+    }
+
+    #[test]
+    fn workspace_and_member_are_measured_at_their_declared_scope() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = ['app']").unwrap();
+        std::fs::create_dir(root.join("app")).unwrap();
+        std::fs::write(root.join("app/Cargo.toml"), "[package]\nname = 'service'").unwrap();
+        let mut ctx = context_with_policy("[checks]\ntest = true\n[languages]\nenabled = ['rust']");
+        ctx.execution.exec_cwd = root.into();
+        ctx.repo_root = root.into();
+        ctx.target_root = root.into();
+        assert_eq!(
+            super::super::default_cargo_scope(&ctx, false).unwrap(),
+            ["--workspace"]
+        );
+        ctx.target_root = root.join("app");
+        assert_eq!(
+            super::super::default_cargo_scope(&ctx, false).unwrap(),
+            ["--package", "service"]
+        );
+        let (_, args, _) = coverage_command(&ctx).unwrap();
+        assert_eq!(
+            args,
+            [
+                "llvm-cov",
+                "--no-cfg-coverage",
+                "--package",
+                "service",
+                "--json",
+                "--summary-only"
+            ]
+        );
     }
 
     fn policy(warn: f64, fail: f64) -> CoveragePolicy {
@@ -437,7 +448,7 @@ mutation = false
 enabled = ["rust"]
 "#,
         );
-        let (program, args, engine) = coverage_command(&context);
+        let (program, args, engine) = coverage_command(&context).unwrap();
         assert_eq!(program, "cargo");
         assert_eq!(
             args,
@@ -472,7 +483,7 @@ command = "cargo"
 args = ["llvm-cov", "--json"]
 "#,
         );
-        let (program, args, engine) = coverage_command(&context);
+        let (program, args, engine) = coverage_command(&context).unwrap();
         assert_eq!(program, "cargo");
         assert_eq!(args, vec!["llvm-cov", "--json"]);
         assert_eq!(engine, "cargo llvm-cov --json");

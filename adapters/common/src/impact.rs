@@ -1,6 +1,19 @@
-//! Shared conformance assertions for read-only impact capabilities.
+//! Shared path handling and conformance assertions for read-only impact capabilities.
 use crate::environment::snapshot;
 use ayni_core::{AdapterError, ImpactCapability, ImpactContribution, ImpactRequest};
+
+/// A workspace may include dependencies outside a configured member. In
+/// the absence of a graph, use the widest governing workspace as the boundary.
+pub fn governing_workspace<'a>(request: &'a ImpactRequest, markers: &[&str]) -> &'a str {
+    let root = request.configured_root.as_str();
+    std::iter::once(".")
+        .chain(root.match_indices('/').map(|(index, _)| &root[..index]))
+        .find(|dir| {
+            let path = request.repo_root().join(dir);
+            markers.iter().any(|marker| path.join(marker).is_file())
+        })
+        .unwrap_or(root)
+}
 
 /// Exercise an impact capability twice and require canonical, read-only output.
 /// The caller owns fixture construction; this helper deliberately does not

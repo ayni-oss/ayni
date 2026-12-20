@@ -143,6 +143,17 @@ pub fn prune_storage_prepared(
     images: bool,
     current: bool,
 ) -> Result<StoragePruneResult, BackendError> {
+    // Hold the same lock as publication from identity discovery through deletion.
+    // Preview and inventory must never create this file.
+    let _publication = if apply {
+        let root = repo_root
+            .canonicalize()
+            .map_err(|e| BackendError::input(e.to_string()))?;
+        read_lock(&root)?;
+        Some(crate::executor::lock_publication(&root)?)
+    } else {
+        None
+    };
     let (root, engine, lock, plan) = storage_context(repo_root, preparations)?;
     let mut report = report_for_context(&root, engine, &lock, &plan)?;
     mark_current_state_for_pruning(&mut report, current);
@@ -273,7 +284,12 @@ fn report_for_context(
                 && image.tags.contains(&record.image_tag)
                 && record.image_tag == plan.tag
         });
-        image.prune_candidate = !image.current && image.ownership == StorageImageOwnership::Managed;
+        // Protect a recorded image even if a tag moved, or a concurrent
+        // engine client recreated the expected tag outside this checkout.
+        image.prune_candidate = image.ownership == StorageImageOwnership::Managed
+            && !image.current
+            && !image.tags.contains(&plan.tag)
+            && !record.as_ref().is_some_and(|r| r.image_id == image.id);
     }
     let image_cumulative_size_bytes = images.iter().fold(0_u64, |total, image| {
         total.saturating_add(image.cumulative_size_bytes)
@@ -344,7 +360,12 @@ fn inspect_ayni_images(
                 concise_output(&output.stderr)
             )));
         }
-        let parsed = parse_inspected_image(&id, &output.stdout)?;
+        let parsed = parse_inspected_image(engine, &output.stdout)?;
+        if parsed.id != crate::executor::canonical_image_id(engine, &id)? {
+            return Err(BackendError::execution(
+                "image changed while inspecting storage",
+            ));
+        }
         let ownership = if parsed
             .labels
             .get(IMAGE_OWNER_LABEL)
@@ -378,7 +399,7 @@ struct ParsedImage {
     labels: BTreeMap<String, String>,
 }
 
-fn parse_inspected_image(fallback_id: &str, bytes: &[u8]) -> Result<ParsedImage, BackendError> {
+fn parse_inspected_image(engine: crate::Engine, bytes: &[u8]) -> Result<ParsedImage, BackendError> {
     let value: Value = serde_json::from_slice(bytes).map_err(|error| {
         BackendError::execution(format!("engine returned invalid image metadata: {error}"))
     })?;
@@ -390,8 +411,8 @@ fn parse_inspected_image(fallback_id: &str, bytes: &[u8]) -> Result<ParsedImage,
         .get("Id")
         .or_else(|| image.get("ID"))
         .and_then(Value::as_str)
-        .unwrap_or(fallback_id)
-        .to_owned();
+        .ok_or_else(|| BackendError::execution("missing immutable image ID"))?;
+    let id = crate::executor::canonical_image_id(engine, id)?;
     let mut tags = image
         .get("RepoTags")
         .and_then(Value::as_array)
@@ -729,7 +750,7 @@ mod tests {
     #[test]
     fn parses_docker_image_metadata_without_assuming_tags_exist() {
         let bytes = br#"[{
-            "Id":"sha256:abc",
+            "Id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "RepoTags":null,
             "Size":1234,
             "Config":{"Labels":{
@@ -737,14 +758,28 @@ mod tests {
                 "dev.ayni.environment.schema":"0.5.0"
             }}
         }]"#;
-        let image = parse_inspected_image("fallback", bytes).expect("metadata");
-        assert_eq!(image.id, "sha256:abc");
+        let image = parse_inspected_image(crate::Engine::Docker, bytes).expect("metadata");
+        assert_eq!(
+            image.id,
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
         assert!(image.tags.is_empty());
         assert_eq!(image.size, 1234);
         assert_eq!(
             image.labels.get(IMAGE_OWNER_LABEL).map(String::as_str),
             Some(IMAGE_OWNER_VALUE)
         );
+    }
+
+    #[test]
+    fn podman_storage_uses_full_canonical_image_ids() {
+        let id = "b".repeat(64);
+        let bare = format!(r#"[{{"ID":"{id}"}}]"#);
+        let parsed = parse_inspected_image(crate::Engine::Podman, bare.as_bytes()).unwrap();
+        assert_eq!(parsed.id, format!("sha256:{id}"));
+        assert!(parse_inspected_image(crate::Engine::Docker, bare.as_bytes()).is_err());
+        assert!(parse_inspected_image(crate::Engine::Podman, br#"{"Id":"123"}"#).is_err());
+        assert!(parse_inspected_image(crate::Engine::Podman, br#"{}"#).is_err());
     }
 
     #[test]

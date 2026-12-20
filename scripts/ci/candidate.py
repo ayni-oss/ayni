@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Create and verify a same-run Linux candidate before importing any image.
-
-The Docker archive is an OCI-compatible image transport, not a published artifact.
-No credentials, registry publication, or cross-workflow downloads are used.
-"""
+"""Verify the same-daemon executor before exposing its digest to BuildKit."""
 from __future__ import annotations
 
 import argparse
@@ -25,35 +21,6 @@ def sha256(path: Path) -> str:
 
 def command(*args: str) -> str:
     return subprocess.check_output(args, text=True).strip()
-
-
-def verify(directory: Path, source: str, platform: str, run_id: str) -> dict:
-    metadata = json.loads((directory / "candidate.json").read_text())
-    if (
-        metadata.get("schema_version"),
-        metadata.get("source"),
-        metadata.get("platform"),
-        metadata.get("run_id"),
-    ) != (1, source, platform, run_id):
-        raise ValueError("candidate schema/source/platform/run identity mismatch")
-    if not re.fullmatch(r"[0-9a-f]{40}", source):
-        raise ValueError("candidate source must be an exact commit")
-    if platform not in ("linux/amd64", "linux/arm64"):
-        raise ValueError("unsupported candidate platform")
-    if set(metadata.get("files", {})) != {"ayni", "executor.tar"}:
-        raise ValueError("candidate file inventory mismatch")
-    for name, digest in metadata["files"].items():
-        path = directory / name
-        if (
-            path.is_symlink()
-            or not path.is_file()
-            or not re.fullmatch(r"[0-9a-f]{64}", digest)
-            or sha256(path) != digest
-        ):
-            raise ValueError(f"candidate checksum mismatch: {name}")
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", metadata.get("image_id", "")):
-        raise ValueError("candidate image identity is missing")
-    return metadata
 
 
 def inspect_executor(identity: str, metadata: dict) -> None:
@@ -89,7 +56,6 @@ def inspect_executor(identity: str, metadata: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("operation", choices=("record", "verify", "import"))
     parser.add_argument("--directory", type=Path, required=True)
     parser.add_argument("--source", required=True)
     parser.add_argument("--platform", required=True)
@@ -97,53 +63,35 @@ def main() -> None:
     parser.add_argument("--image", default="ayni-candidate:checkout")
     args = parser.parse_args()
     directory = args.directory.resolve()
-    if args.operation == "record":
-        image = json.loads(command("docker", "image", "inspect", args.image))[0]
-        labels = image["Config"]["Labels"]
-        metadata = {
-            "schema_version": 1,
-            "source": args.source,
-            "platform": args.platform,
-            "run_id": args.run_id,
-            "image_id": image["Id"],
-            "version": labels["org.opencontainers.image.version"],
-            "lock_schema": labels["dev.ayni.executor.lock-schema"],
-            "recipe": labels["dev.ayni.executor.recipe"],
-            "files": {
-                name: sha256(directory / name) for name in ("ayni", "executor.tar")
-            },
-        }
-        inspect_executor(args.image, metadata)
-        (directory / "candidate.json").write_text(json.dumps(metadata, indent=2) + "\n")
-    metadata = verify(directory, args.source, args.platform, args.run_id)
-    if args.operation == "import":
-        # Check the entire archive before Docker reads it. Artifact source/run
-        # selection is additionally constrained by download-artifact in the caller.
-        subprocess.run(
-            ["docker", "load", "--input", str(directory / "executor.tar")], check=True
-        )
-        inspect_executor(metadata["image_id"], metadata)
-        destination = "localhost:5000/ayni-candidate:checkout"
-        subprocess.run(["docker", "tag", metadata["image_id"], destination], check=True)
-        subprocess.run(["docker", "push", destination], check=True)
-        digests = json.loads(command("docker", "image", "inspect", destination))[0][
-            "RepoDigests"
-        ]
-        matches = [
-            item
-            for item in digests
-            if re.fullmatch(r"localhost:5000/ayni-candidate@sha256:[0-9a-f]{64}", item)
-        ]
-        if len(matches) != 1:
-            raise ValueError(
-                "local registry did not return one immutable executor identity"
-            )
-        (directory / "ayni").chmod(0o755)
-        if os.environ.get("GITHUB_OUTPUT"):
-            with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-                output.write(f"cli={directory / 'ayni'}\nexecutor={matches[0]}\n")
-        print(matches[0])
-    print(f"verified candidate {args.source} {args.platform}")
+    if not re.fullmatch(r"[a-f0-9]{40}", args.source) or args.source != command("git", "rev-parse", "HEAD"):
+        raise ValueError("candidate source mismatch")
+    if args.run_id != os.environ["GITHUB_RUN_ID"] or args.platform not in ("linux/amd64", "linux/arm64"):
+        raise ValueError("candidate run or platform mismatch")
+    image = json.loads(command("docker", "image", "inspect", args.image))[0]
+    identity = image["Id"]
+    if not re.fullmatch("sha256:[a-f0-9]{64}", identity):
+        raise ValueError("invalid executor image ID")
+    cli = directory / "ayni"
+    if not cli.is_file() or cli.is_symlink():
+        raise ValueError("missing candidate")
+    metadata = {
+        "source": args.source, "run_id": args.run_id, "platform": args.platform, "image_id": identity,
+        "version": command(str(cli), "--version").removeprefix("ayni "),
+        "lock_schema": json.loads(Path(".ayni.lock").read_bytes())["schema_version"],
+        "recipe": json.loads(Path(".ayni.lock").read_bytes())["recipe_version"],
+        "files": {"ayni": sha256(cli)},
+    }
+    inspect_executor(identity, metadata)
+    destination = "localhost:5000/ayni-candidate:checkout"
+    subprocess.run(["docker", "tag", identity, destination], check=True)
+    subprocess.run(["docker", "push", destination], check=True)
+    published = json.loads(command("docker", "image", "inspect", destination))[0]
+    matches = [item for item in published["RepoDigests"]
+               if re.fullmatch(r"localhost:5000/ayni-candidate@sha256:[0-9a-f]{64}", item)]
+    if published["Id"] != identity or len(matches) != 1:
+        raise ValueError("local registry returned a different or ambiguous executor")
+    metadata["executor"] = matches[0]
+    (directory / "candidate.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
 
 if __name__ == "__main__":

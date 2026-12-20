@@ -4,7 +4,8 @@
 
 Go roots are directories containing `go.mod`; discovery excludes VCS and
 `vendor` directories. A repository `go.work` marks a workspace controller, and
-the repository root is analyzed only when it contains `go.mod`.
+the repository root is analyzed only when it contains `go.mod`. The generated
+policy preserves nested modules because each module runs its own tests.
 
 For environment resolution, Ayni discovers `.go-version`, `.tool-versions`, `go`
 and `toolchain` directives, validates `go.work` membership, and locks an exact
@@ -31,7 +32,7 @@ cgo system libraries absent from the base image.
 | `size` | built-in Go source scan | no external tool |
 | `complexity` | `gocyclo` | managed: `0.6.0`; host: no version enforced |
 | `deps` | `go list` dependency graph | managed: exact locked Go runtime; host: no version enforced |
-| `mutation` | unsupported | Go mutation measurement is not supported; enabling it fails explicitly before tool execution |
+| `mutation` | Gremlins 0.6.0 | experimental, opt-in |
 
 ## Reconciliation baselines
 
@@ -66,12 +67,14 @@ The accepted Go selectors are:
 | `size` | yes | no | no |
 | `complexity` | yes | no | no |
 | `deps` | yes | yes | no |
-| `mutation` | unsupported | unsupported | unsupported |
+| `mutation` | no | no | no |
 
 For `test`, pass a Go package and optional name; the name becomes an exact
 `-run` regular expression. `--name` is test-only, and `--file` cannot be
 combined with `--package`. Unsupported or ambiguous selectors are rejected
-before `go` runs.
+before `go` runs. Generated commands reuse the failed test's import path.
+For slash-separated subtests, Ayni escapes and anchors every component of
+the test name independently.
 
 Verification commands carry their originating contract and target, for example:
 `ayni verify test --config './.ayni.toml' --language go --root 'services/api'
@@ -81,7 +84,8 @@ Verification commands carry their originating contract and target, for example:
 
 Go impact mapping currently treats every changed input below the configured root
 as relevant, along with governing ancestor module/workspace, `go.work.sum`, and
-runtime markers. Because package topology
+runtime markers. Under a shared `go.work`, a change in a sibling module
+also selects the configured module. Because package topology
 is not yet used for narrowing, every enabled signal broadens to the configured
 Go root and records a `missing_topology` uncertainty. This is intentionally
 conservative and does not replace the final unscoped `ayni check`.
@@ -100,8 +104,14 @@ without rerunning tests and emits independent test and coverage rows. Ayni adds
 `-json` when needed and replaces any custom `-coverprofile` destination with a
 fresh managed path. An explicit coverage command is an attestation that it runs
 the complete suite and preserves both evidence formats. Missing either evidence
-type fails both rows closed. Go
-mutation is unsupported, including command overrides.
+type fails both rows closed.
+
+Use a standalone module with Go 1.25 or 1.26. Gremlins copies the module to
+a temporary directory. Active Go workspaces and local replacements outside
+the module are rejected because a missing sibling can make a mutant appear
+killed. Ayni uses integration mode and one worker by default. A
+`[go.tooling.mutation]` override must accept Ayni's integration and output
+flags and produce Gremlins JSON.
 
 Size requires a budget entry and complexity requires `fn_cyclomatic`; either
 missing value produces a clear collector error. Coverage thresholds and
