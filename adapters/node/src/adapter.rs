@@ -155,13 +155,19 @@ impl LanguageAdapter for NodeAdapter {
         scope: &Scope,
         offender: OffenderIdentity<'_>,
     ) -> VerificationTarget {
-        target_for_finding(
+        let mut target = target_for_finding(
             kind,
             self.verification_selector_support(kind),
             scope,
             offender,
             DependencySource::Package,
-        )
+        );
+        if let OffenderIdentity::Test(failure) = offender
+            && let Some(file) = &failure.file
+        {
+            target.file = ayni_adapters_common::paths::test_file_selector(scope, file);
+        }
+        target
     }
 }
 

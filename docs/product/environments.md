@@ -27,6 +27,84 @@ adds development metadata to container environments. Ayni does not currently
 generate `devcontainer.json` or claim Dev Container integration. Such integration
 is future work and must preserve Ayni lock and evidence semantics.
 
+## Setting up CI
+
+Run setup at the repository root. Choose `github`, `gitlab` or `both`.
+
+```sh
+ayni ci setup --provider both --dry-run
+ayni ci setup --provider both --write
+ayni ci setup --provider both --check
+```
+
+Preview is the default. It prints proposed files and identifies a missing
+lock without resolving versions. Only `--write` changes the checkout. It
+uses the `ayni init` test-only proposal when `.ayni.toml` is missing and
+resolves a missing `.ayni.lock` with the same resolver as `ayni env lock`.
+That step needs Mise, the native dependency locks for the selected adapters
+and optionally network access for version resolution. Existing policy,
+including mutation settings, stays intact. A stale lock stops setup. Review
+its inputs and run `ayni env lock` explicitly before retrying.
+
+Review and commit the policy, lock, shared Bash launcher `ci/ayni.sh` and
+the selected CI files. Keep `.ayni/` ignored. Setup does not contact a
+hosting provider, publish images, configure credentials or change repository
+settings. Use `--check` offline to detect drift. It exits zero for an exact
+match and nonzero for missing files, changed templates or conflicts.
+
+- GitHub uses `.github/workflows/ayni.yml`. The read-only job runs on
+  pull requests and default-branch pushes and adds a job summary.
+- GitLab uses an `ayni-quality` job in the root `.gitlab-ci.yml`. Its
+  [merge request rules](https://docs.gitlab.com/ci/pipelines/merge_request_pipelines/)
+  also select default-branch pushes. The job inherits default runner tags. The report appears in the job log.
+- Setup can append a job to an ordinary GitLab job mapping. It refuses
+  conflicting job names, stage lists without a literal `test` stage, workflow rules and edited generated
+  blocks. Preserve local changes before restoring a generated block.
+  The shared script and GitHub workflow are fully generated. Re-run setup
+  with the same options to refresh unchanged generated files after an upgrade.
+
+Both jobs run an unscoped managed `ayni check`. They retain the Markdown
+report and any fresh `.ayni/last/signals.json` for seven days, including on
+quality failure. Success requires a zero exit and complete, passing managed
+repository evidence matching the lock and target count.
+
+### Docker runner
+
+The default job needs an isolated Linux amd64 or arm64 runner with Bash,
+curl, GNU core utilities, tar, cmp, jq and Docker with Buildx. The Docker
+daemon must be able to bind-mount the checkout at its runner path.
+GitHub uses a hosted Ubuntu runner. On GitLab select a suitable runner for
+the project before enabling this job. Treat untrusted change requests as
+untrusted code and keep credentials and privileged shared engines out of
+their reach.
+
+The launcher downloads the generating Ayni version from GitHub Releases
+and verifies the archive against that release's `SHA256SUMS`. Use a
+published CLI version. It builds from the committed lock, checks the
+image's executable against the downloaded CLI and runs by immutable image
+ID. The CI cache holds build layers keyed by version, runner and lock
+when the builder supports local export. Classic Docker image stores can
+reuse engine-local layers. Keep protected caches separate from untrusted
+jobs. The generated job does not publish an image.
+
+### Prebuilt job image
+
+For runners that launch job images without exposing Docker inside the job,
+pass a trusted, platform-compatible repository image built with the same
+CLI version and lock. Supply the same `--image` on subsequent setup checks.
+
+```sh
+ayni ci setup --provider both --image "$REPOSITORY_IMAGE_DIGEST" --write
+```
+
+The value must include the repository and a full digest, for example
+`registry.example.org/team/project@sha256:<64 lowercase hex characters>`.
+Use the prepared repository image, distinct from the builder factory.
+The runner must be able to pull it and supply a writable checkout.
+After checkout, the launcher explicitly invokes the image entrypoint
+to verify the environment and restore dependencies in the job directory.
+The prebuilt path does not install Ayni or start a nested container.
+
 ## Reusing an environment in CI
 
 The [managed-check action](https://github.com/ayni-oss/ayni/tree/main/.github/actions/managed-check)

@@ -1,4 +1,3 @@
-use super::artifacts::ARTIFACTS_DIR;
 use super::*;
 use crate::build_registry;
 use std::time::{Duration, Instant};
@@ -30,6 +29,7 @@ impl From<String> for AnalyzeError {
 
 fn analyze_impl(config_path: &str, options: AnalyzeOptions) -> Result<RunOutcome, AnalyzeError> {
     let total_started = Instant::now();
+    let started = ayni_adapters_common::exec::commands_started();
     let phase_started = Instant::now();
     let config_path = PathBuf::from(config_path);
     let (workspace_root, policy) = prepare_contract(&config_path)?;
@@ -40,7 +40,7 @@ fn analyze_impl(config_path: &str, options: AnalyzeOptions) -> Result<RunOutcome
 
     let phase_started = Instant::now();
     let registry = Arc::new(build_registry());
-    let planning =
+    let mut planning =
         build_analyze_targets(&workspace_root, &policy, None, None, None, debug, &registry)?;
     let plan = build_analyze_plan(&planning.targets);
     profile_phase(debug, "target_planning", phase_started.elapsed());
@@ -61,6 +61,8 @@ fn analyze_impl(config_path: &str, options: AnalyzeOptions) -> Result<RunOutcome
         &metadata,
         &registry,
     )?;
+    let _work =
+        crate::storage::Work::start(&workspace_root, &mut planning.targets, options.keep_work)?;
     let artifact_slot = Arc::new(Mutex::new(None));
     let phase_started = Instant::now();
     let aborted = execute_analyze_plan_or_persist_failure(
@@ -87,6 +89,12 @@ fn analyze_impl(config_path: &str, options: AnalyzeOptions) -> Result<RunOutcome
         output_mode,
         debug,
     )?;
+    if debug {
+        eprintln!(
+            "[profile] adapter_processes={}",
+            ayni_adapters_common::exec::commands_started().saturating_sub(started)
+        );
+    }
     profile_phase(debug, "total", total_started.elapsed());
     Ok(outcome)
 }
@@ -225,7 +233,7 @@ fn prepare_contract(config_path: &Path) -> Result<(PathBuf, AyniPolicy), Analyze
     let policy = policy::load_from_path(config_path).map_err(AnalyzeError::InvalidContract)?;
     validate_configured_root_containment(&workspace_root, &policy)
         .map_err(AnalyzeError::InvalidContract)?;
-    ensure_analyze_directories(&workspace_root)?;
+    super::artifacts::artifact_destination(&workspace_root, SIGNALS_ARTIFACT, true)?;
     Ok((workspace_root, policy))
 }
 
@@ -323,11 +331,6 @@ fn persist_incomplete_execution_artifact(
     )?;
     let serialized = serialize_artifact(&artifact)?;
     persist_artifact_at(workspace_root, SIGNALS_ARTIFACT, &serialized)
-}
-
-fn ensure_analyze_directories(workspace_root: &Path) -> Result<(), String> {
-    fs::create_dir_all(workspace_root.join(ARTIFACTS_DIR)).map_err(|error| error.to_string())?;
-    Ok(())
 }
 
 fn execute_analyze_plan(

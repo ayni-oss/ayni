@@ -24,7 +24,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     let test_output = match run_tool_for_context(context, &test_program, &test_args) {
         Ok(output) => output,
         Err(error) => {
-            remove_profile(&profile_path);
+            remove_profile(context, &profile_path);
             return Err(error.into());
         }
     };
@@ -36,7 +36,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
         test_engine,
         &test_output,
     );
-    remove_profile(&profile_path);
+    remove_profile(context, &profile_path);
     Ok(coverage)
 }
 
@@ -55,7 +55,7 @@ where
     ) {
         Ok(output) => output,
         Err(error) => {
-            remove_profile(&profile_path);
+            remove_profile(context, &profile_path);
             return Err(error.into());
         }
     };
@@ -74,7 +74,7 @@ where
         test_engine,
         &output,
     );
-    remove_profile(&profile_path);
+    remove_profile(context, &profile_path);
     Ok((test, coverage))
 }
 
@@ -82,7 +82,11 @@ fn prepare_coverage_profile(context: &RunContext) -> Result<std::path::PathBuf, 
     prepare_report_path(context, "go", "coverage.out").map_err(CollectorError::Adapter)
 }
 
-fn remove_profile(profile_path: &std::path::Path) {
+fn remove_profile(context: &RunContext, profile_path: &std::path::Path) {
+    // The CLI lease owns these reports, including deliberate debug retention.
+    if ayni_adapters_common::reports::work_dir(context).is_some() {
+        return;
+    }
     let _ = fs::remove_file(profile_path);
 }
 
@@ -276,19 +280,21 @@ fn ensure_go_coverage_args(args: &mut Vec<String>, profile_arg: &str, include_te
 }
 
 fn parse_total_percent(text: &str) -> Result<f64, String> {
-    let Some(line) = text
+    let mut totals = text
         .lines()
-        .rev()
-        .find(|line| line.trim().starts_with("total:"))
-    else {
+        .filter(|line| line.trim().starts_with("total:"));
+    let Some(line) = totals.next() else {
         return Err(String::from(
             "go tool cover did not emit a total coverage percentage",
         ));
     };
+    if totals.next().is_some() {
+        return Err("go tool cover emitted conflicting total coverage lines".into());
+    }
     let Some(token) = line
         .split_whitespace()
         .last()
-        .map(|value| value.trim_end_matches('%'))
+        .and_then(|value| value.strip_suffix('%'))
     else {
         return Err(String::from(
             "go tool cover emitted a malformed total coverage percentage",
@@ -297,9 +303,9 @@ fn parse_total_percent(text: &str) -> Result<f64, String> {
     let percent = token.parse::<f64>().map_err(|_| {
         format!("go tool cover emitted an unparseable total coverage percentage: {token}")
     })?;
-    if !percent.is_finite() {
+    if !(0.0..=100.0).contains(&percent) {
         return Err(String::from(
-            "go tool cover emitted a non-finite total coverage percentage",
+            "go tool cover percentage must be finite and between 0 and 100",
         ));
     }
     Ok(percent)
@@ -377,6 +383,15 @@ mod tests {
     fn parses_total_percent_line() {
         let output = "pkg/a.go:10:\tfoo\t66.7%\ntotal:\t(statements)\t83.3%\n";
         assert_eq!(parse_total_percent(output), Ok(83.3));
+        for invalid in [
+            "total: 15",
+            "total: 100%%",
+            "total: -1%",
+            "total: 101%",
+            "total: 0%\ntotal: 100%",
+        ] {
+            assert!(parse_total_percent(invalid).is_err(), "{invalid}");
+        }
     }
 
     fn policy(warn: f64, fail: f64) -> CoveragePolicy {

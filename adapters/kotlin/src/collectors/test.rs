@@ -1,9 +1,8 @@
 use super::util::{find_reports, gradle_command, prepare_gradle_execution, report_root};
-use super::xml::XmlDocument;
 use ayni_adapters_common::collector::{CollectorError, CollectorResult};
 use ayni_adapters_common::exec::{format_command, run_command_for_context_structured};
 use ayni_adapters_common::failure::{command_failure_from_output, test_execution_incomplete};
-use ayni_adapters_common::xml::Attributes;
+use ayni_adapters_common::xml::{Attributes, XmlDocument};
 use ayni_core::{
     Budget, Language, Offenders, RunContext, SignalKind, SignalResult, SignalRow, TestBudget,
     TestFailure, TestResult, VerificationSelection,
@@ -33,11 +32,7 @@ pub fn collect_selected(
         (Some(package), Some(name)) => format!("{package}.{name}"),
         (Some(package), None) => package.clone(),
         (None, Some(name)) => name.clone(),
-        (None, None) => {
-            return Err(CollectorError::Adapter(String::from(
-                "a package or test name is required",
-            )));
-        }
+        (None, None) => return collect_with_command(context, program, args),
     };
     args.extend([String::from("--tests"), selector]);
     collect_with_command(context, program, args)
@@ -297,20 +292,12 @@ fn append_testcase_evidence(
     let mut skipped = 0_u64;
     for &testcase in testcases {
         let attrs = &document.elements[testcase].attrs;
-        let skipped_here = document
-            .elements
-            .iter()
-            .enumerate()
-            .any(|(index, element)| {
-                element.name == "skipped" && document.has_ancestor_index(index, testcase)
-            });
-        if skipped_here {
-            skipped = checked_count_add(skipped, 1, "skipped")?;
-        }
-        for (index, element) in document.elements.iter().enumerate() {
-            if !matches!(element.name.as_str(), "failure" | "error")
-                || !document.has_ancestor_index(index, testcase)
-            {
+        for (_, element) in document.children(testcase) {
+            if element.name == "skipped" {
+                skipped = checked_count_add(skipped, 1, "skipped")?;
+                continue;
+            }
+            if !matches!(element.name.as_str(), "failure" | "error") {
                 continue;
             }
             let message = element.attrs.string("message").unwrap_or_else(|| {
