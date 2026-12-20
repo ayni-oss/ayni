@@ -8,7 +8,7 @@ pub static NODE_TOOLS: &[ManagedToolSpec] = &[
     ManagedToolSpec::project("@stryker-mutator/vitest-runner", "10.2.0"),
     ManagedToolSpec::project("@vitest/coverage-v8", "5.0.1"),
     ManagedToolSpec::project("eslint", "9.39.5"),
-    ManagedToolSpec::project("@typescript-eslint/parser", "8.67.0"),
+    ManagedToolSpec::project("@typescript-eslint/parser", "8.75.0"),
 ];
 
 pub(crate) struct Reconciliation;
