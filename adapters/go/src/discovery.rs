@@ -7,8 +7,9 @@ pub fn discover_roots(repo_root: &Path) -> Vec<String> {
 }
 
 pub fn discover_project_roots(repo_root: &Path) -> ProjectDiscovery {
-    let roots =
-        discover_file_parent_roots(repo_root, "go.mod", |parts| parts.contains(&"node_modules"));
+    let roots = discover_file_parent_roots(repo_root, "go.mod", |parts| {
+        parts.contains(&"node_modules") || parts.contains(&"vendor")
+    });
     let controlled = repo_root.join("go.work").is_file();
     let root_analyzable = repo_root.join("go.mod").is_file();
     let layout = if controlled {

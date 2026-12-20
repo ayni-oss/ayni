@@ -49,7 +49,8 @@ impl LanguageAdapter for RustAdapter {
         if !root.join("Cargo.toml").is_file() {
             return None;
         }
-        if let Some(workspace) = find_cargo_workspace_ancestor(repo_root, root) {
+        let workspace = crate::environment::workspace_root(repo_root, root).ok()?;
+        if workspace != root {
             return Some(ExecutionResolution {
                 runner: String::from("cargo"),
                 resolved_from: workspace.clone(),
@@ -158,27 +159,6 @@ impl LanguageAdapter for RustAdapter {
     fn max_target_concurrency(&self) -> Option<usize> {
         Some(1)
     }
-}
-
-fn find_cargo_workspace_ancestor(repo_root: &Path, root: &Path) -> Option<std::path::PathBuf> {
-    let mut current = root.parent();
-    while let Some(path) = current {
-        if !path.starts_with(repo_root) {
-            break;
-        }
-        let manifest = path.join("Cargo.toml");
-        if manifest.is_file() && cargo_manifest_has_workspace(&manifest) {
-            return Some(path.to_path_buf());
-        }
-        current = path.parent();
-    }
-    None
-}
-
-fn cargo_manifest_has_workspace(path: &Path) -> bool {
-    std::fs::read_to_string(path)
-        .ok()
-        .is_some_and(|content| content.lines().any(|line| line.trim() == "[workspace]"))
 }
 
 #[cfg(test)]

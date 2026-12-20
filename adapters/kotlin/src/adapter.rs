@@ -146,6 +146,22 @@ impl LanguageAdapter for KotlinAdapter {
         scope: &Scope,
         offender: OffenderIdentity<'_>,
     ) -> VerificationTarget {
+        if let OffenderIdentity::Test(failure) = offender
+            && let Some(class) = failure.file.as_ref().filter(|class| !class.is_empty())
+        {
+            // Gradle emits the class separately from the JUnit display name.
+            let method = failure
+                .test_name
+                .as_deref()
+                .map(|name| name.strip_suffix("()").unwrap_or(name));
+            return VerificationTarget {
+                package: Some(class.clone()),
+                name: method
+                    .filter(|name| !name.is_empty() && !name.contains(['[', '(', '*']))
+                    .map(str::to_string),
+                file: None,
+            };
+        }
         target_for_finding(
             kind,
             self.verification_selector_support(kind),

@@ -222,7 +222,13 @@ fn run_materialization(
             if completed.contains(command) {
                 continue;
             }
-            let mut args = environment
+            let mut target_env = environment.clone();
+            target_env.extend(execution_environment(
+                std::slice::from_ref(plan),
+                root,
+                cache,
+            ));
+            let mut args = target_env
                 .iter()
                 .map(|(key, value)| format!("{key}={value}"))
                 .collect::<Vec<_>>();
@@ -281,10 +287,23 @@ fn execution_environment(
             cache.join("npm").to_string_lossy().into_owned(),
         ),
     ]);
+    // Only unambiguous defaults may be inherited by an interactive shell.
+    // Per-target activation below supplies values that differ between roots.
+    let mut conflicts = std::collections::BTreeSet::new();
     for plan in plans {
         for (key, value) in &plan.execution_environment {
-            environment.insert(key.clone(), relocate(value, root, cache));
+            let value = relocate(value, root, cache);
+            if environment
+                .get(key)
+                .is_some_and(|previous| previous != &value)
+            {
+                conflicts.insert(key);
+            }
+            environment.insert(key.clone(), value);
         }
+    }
+    for key in conflicts {
+        environment.remove(key);
     }
     for key in [
         "CARGO_HOME",
@@ -301,7 +320,72 @@ fn execution_environment(
             environment.insert(key.into(), value);
         }
     }
+    // Desktop bind-mounted targets retain their conservative default. A CI
+    // launcher with a private temporary target can explicitly opt into parallelism.
+    if environment.contains_key("CARGO_BUILD_JOBS")
+        && environment
+            .get("CARGO_TARGET_DIR")
+            .is_some_and(|value| Path::new(value).starts_with("/tmp"))
+        && let Ok(requested) = std::env::var("CARGO_BUILD_JOBS")
+        && let Ok(count) = requested.parse::<std::num::NonZeroUsize>()
+    {
+        let available = std::thread::available_parallelism().map_or(1, usize::from);
+        environment.insert(
+            "CARGO_BUILD_JOBS".into(),
+            count.get().min(available).to_string(),
+        );
+    }
     environment
+}
+
+/// Activation data read from the protected dependency plans after verification.
+#[derive(Debug, Default)]
+pub struct Activation {
+    pub targets: BTreeMap<ayni_core::TargetIdentity, BTreeMap<String, String>>,
+    pub outputs: Vec<String>,
+}
+
+pub fn activation(root: &Path) -> Result<Activation, BackendError> {
+    let plans = plans().map_err(failure)?;
+    let cache = cache_directory().map_err(failure)?;
+    activation_for(&plans, root, &cache).map_err(failure)
+}
+
+fn activation_for(
+    plans: &[DependencyPreparationPlan],
+    root: &Path,
+    cache: &Path,
+) -> io::Result<Activation> {
+    let outputs = unique_outputs(plans);
+    validate_outputs(&outputs)?;
+    let mut targets = BTreeMap::new();
+    for plan in plans {
+        let mut env = execution_environment(std::slice::from_ref(plan), root, cache);
+        if plan.execution_environment.contains_key("CARGO_TARGET_DIR")
+            && plans
+                .iter()
+                .filter(|p| p.execution_environment.contains_key("CARGO_TARGET_DIR"))
+                .count()
+                > 1
+            && let Some(base) = std::env::var_os("CARGO_TARGET_DIR")
+        {
+            let suffix = ayni_core::sha256_fingerprint(plan.target.root.as_bytes());
+            env.insert(
+                "CARGO_TARGET_DIR".into(),
+                PathBuf::from(base)
+                    .join(suffix.trim_start_matches("sha256:"))
+                    .to_string_lossy()
+                    .into_owned(),
+            );
+        }
+        if targets.insert(plan.target.clone(), env).is_some() {
+            return Err(invalid("duplicate execution target in protected plans"));
+        }
+    }
+    Ok(Activation {
+        targets,
+        outputs: outputs.into_iter().map(|o| o.path).collect(),
+    })
 }
 
 fn restore_cache(
@@ -309,10 +393,8 @@ fn restore_cache(
     cache: &Path,
     environment: &BTreeMap<String, String>,
 ) -> io::Result<()> {
-    let index = archive::inspect(archive_path, Path::new("/home/ayni/.cache"))?;
-    for path in index.links.keys() {
-        archive::resolve(path, &index.links, None)?;
-    }
+    // validate() has inspected every immutable archive and resolved all
+    // links before the first extraction. Do not scan large cache tarballs twice.
     let staging = tempfile::tempdir_in(cache)?;
     archive::unpack(archive_path, staging.path(), Path::new("/home/ayni/.cache"))?;
     copy_missing(staging.path(), cache)?;

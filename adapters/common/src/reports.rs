@@ -5,9 +5,29 @@ use std::fs;
 use std::io;
 use std::path::PathBuf;
 
-/// Ensures `.ayni/work/<language>/<root-slug>` exists and returns its
+/// Absolute target-local work path assigned by the CLI for this invocation.
+pub const WORK_DIR: &str = "AYNI_WORK_DIR";
+
+/// Adapter command overrides can read the same path from their environment.
+#[must_use]
+pub fn work_dir(context: &RunContext) -> Option<PathBuf> {
+    context
+        .execution
+        .environment
+        .get(WORK_DIR)
+        .map(PathBuf::from)
+}
+
+/// Ensures the target work directory exists and returns its
 /// canonical absolute path.
 pub fn ensure_work_dir(context: &RunContext, language: &str) -> Result<PathBuf, String> {
+    if let Some(dir) = work_dir(context) {
+        if dir.canonicalize().ok().as_ref() != Some(&dir) || !dir.is_dir() {
+            return Err(format!("invalid Ayni work directory {}", dir.display()));
+        }
+        return Ok(dir);
+    }
+    // Direct library callers can still collect outside a CLI invocation.
     let dir = context
         .repo_root
         .join(".ayni")

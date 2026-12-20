@@ -47,8 +47,8 @@ cargo run -p ayni-cli -- verify test --language rust --package ayni-cli
 
 Do not use focused evidence as repository completion evidence. During
 development, the repository gate and sole writer of `.ayni/last/signals.json`
-is `cargo run -p ayni-cli -- check --host --config ./.ayni.toml`; CI runs the
-managed default without `--host`. Focused runs write only
+is `cargo run -p ayni-cli -- check --config ./.ayni.toml`. CI runs the same check in
+the locked environment image. Focused runs write only
 `.ayni/verify/last/signals.json`. Re-run the exact `verification.command`
 attached to a finding when one is available.
 

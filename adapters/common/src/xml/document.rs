@@ -1,21 +1,21 @@
-use ayni_adapters_common::xml::{Attributes, is_name};
+use super::{Attributes, is_name};
 
-pub(super) struct XmlElement {
-    pub(super) name: String,
-    pub(super) attrs: Attributes,
-    pub(super) content_start: usize,
-    pub(super) content_end: usize,
-    pub(super) parent: Option<usize>,
+pub struct XmlElement {
+    pub name: String,
+    pub attrs: Attributes,
+    pub content_start: usize,
+    pub content_end: usize,
+    pub parent: Option<usize>,
     start: usize,
     end: usize,
 }
 
-pub(super) struct XmlDocument {
-    pub(super) elements: Vec<XmlElement>,
+pub struct XmlDocument {
+    pub elements: Vec<XmlElement>,
 }
 
 impl XmlDocument {
-    pub(super) fn parse(content: &str) -> Result<Self, String> {
+    pub fn parse(content: &str) -> Result<Self, String> {
         let mut elements = Vec::new();
         let mut open = Vec::new();
         let mut offset = 0;
@@ -44,7 +44,19 @@ impl XmlDocument {
         Ok(Self { elements })
     }
 
-    pub(super) fn has_ancestor_index(&self, mut index: usize, ancestor: usize) -> bool {
+    /// Direct children occur before the parent's closing tag in document
+    /// order. Avoid rescanning every test or mutant for each report entry.
+    pub fn children(&self, parent: usize) -> impl Iterator<Item = (usize, &XmlElement)> {
+        let end = self.elements[parent].content_end;
+        self.elements[parent + 1..]
+            .iter()
+            .take_while(move |element| element.start < end)
+            .enumerate()
+            .filter(move |(_, element)| element.parent == Some(parent))
+            .map(move |(offset, element)| (parent + offset + 1, element))
+    }
+
+    pub fn has_ancestor_index(&self, mut index: usize, ancestor: usize) -> bool {
         while let Some(parent) = self.elements[index].parent {
             if parent == ancestor {
                 return true;
@@ -54,7 +66,7 @@ impl XmlDocument {
         false
     }
 
-    pub(super) fn text(&self, content: &str, element: &XmlElement) -> String {
+    pub fn text(&self, content: &str, element: &XmlElement) -> String {
         strip_markup(&content[element.content_start..element.content_end])
     }
 }
@@ -206,6 +218,13 @@ fn strip_markup(content: &str) -> String {
     let mut remaining = content;
     while let Some(start) = remaining.find('<') {
         text.push_str(&remaining[..start]);
+        if let Some(data) = remaining[start..].strip_prefix("<![CDATA[")
+            && let Some((literal, rest)) = data.split_once("]]>")
+        {
+            text.push_str(literal);
+            remaining = rest;
+            continue;
+        }
         let Some(end) = remaining[start..].find('>') else {
             break;
         };

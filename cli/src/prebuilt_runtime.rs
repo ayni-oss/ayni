@@ -15,6 +15,7 @@ pub(crate) struct Context {
     pub runtime: ayni_environment::prebuilt::RuntimeIdentity,
     pub lock_fingerprint: String,
     pub tool_versions: Vec<ArtifactToolVersion>,
+    pub prepared_outputs: Vec<String>,
     pub targets: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -44,19 +45,31 @@ pub(crate) fn activate(config: &Path) -> Result<(), ApplicationError> {
         *context_slot().lock().expect("runtime context lock") = None;
         return Ok(());
     };
+    let mut prepared = ayni_environment::materialize::activation(&root)?;
     let targets = lock
         .targets()
         .iter()
         .map(|target| {
             let key = format!("{}:{}", target.target.language, target.target.root);
-            let activation = ayni_environment::target_environment(target)
-                .map_err(|error| ApplicationError::environment(error.message))?
-                .into_iter()
-                .collect();
+            let mut activation = prepared.targets.remove(&target.target).ok_or_else(|| {
+                ApplicationError::environment(format!(
+                    "missing protected preparation plan for {key}"
+                ))
+            })?;
+            activation.extend(
+                ayni_environment::target_environment(target)
+                    .map_err(|error| ApplicationError::environment(error.message))?,
+            );
             Ok((key, activation))
         })
         .collect::<Result<_, ApplicationError>>()?;
+    if !prepared.targets.is_empty() {
+        return Err(ApplicationError::environment(
+            "unexpected protected preparation target",
+        ));
+    }
     *context_slot().lock().expect("runtime context lock") = Some(Context {
+        prepared_outputs: prepared.outputs,
         runtime,
         lock_fingerprint: lock.fingerprint().into(),
         tool_versions: ayni_environment::locked_tool_versions(&lock),
@@ -89,6 +102,21 @@ fn verify_with_lock(
         .map_err(ApplicationError::environment)?;
     ayni_environment::prebuilt::verify(&runtime, &lock, &trust)?;
     Ok(Some((runtime, lock)))
+}
+
+/// Read-only CI probe. Never restore archives or run project materialization
+/// commands just to decide whether to reuse the image.
+pub(crate) fn verify_current() -> std::process::ExitCode {
+    let root = std::env::current_dir().map_err(|error| {
+        ApplicationError::environment(format!("cannot resolve checkout: {error}"))
+    });
+    match root.and_then(|path| verify_with_lock(&path)) {
+        Ok(Some(_)) => std::process::ExitCode::SUCCESS,
+        Ok(None) => crate::application_error::render_error(ApplicationError::environment(
+            "missing managed runtime",
+        )),
+        Err(error) => crate::application_error::render_error(error),
+    }
 }
 
 pub(crate) fn exec_prepared(command: Vec<String>) -> std::process::ExitCode {

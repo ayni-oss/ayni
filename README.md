@@ -87,6 +87,12 @@ ayni init --write
 ayni contract show
 ```
 
+For [GitHub Actions or GitLab CI](docs/product/environments.md#setting-up-ci),
+use `ayni ci setup --provider both --dry-run` to preview the files and
+`ayni ci setup --provider both --write` to create them. Choose `github` or
+`gitlab` for one provider. Setup reuses existing policy and lock files and
+creates missing ones locally. Review and commit the files in your repository.
+
 Build a reusable environment image when developers, CI, or a coding platform
 need the locked toolchain. Signing is optional: supply both signing variables
 for a builder-identity signature, or neither for local-consistency metadata.
@@ -98,6 +104,20 @@ ayni env build
 ayni env doctor
 ayni check
 ```
+
+Ayni removes temporary quality work after each run. To inspect raw reports
+from a difficult failure, keep that run and review the space before cleanup.
+These commands work without a container engine or environment lock.
+
+```sh
+ayni check --keep-work
+ayni storage
+ayni prune
+ayni prune --apply
+```
+
+[Quality work retention](docs/product/config.md#quality-work-and-cleanup)
+covers interrupted runs, shared caches and normalized evidence.
 
 Inspect managed-environment storage before reclaiming it. Pruning is a dry run
 by default; `--current` explicitly resets the current repository's derived

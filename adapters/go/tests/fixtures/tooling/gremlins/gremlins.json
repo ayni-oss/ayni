@@ -1,0 +1,41 @@
+{
+  "go_module": "example.org/gremlins-fixture",
+  "files": [
+    {
+      "file_name": "counter.go",
+      "mutations": [
+        {
+          "type": "CONDITIONALS_BOUNDARY",
+          "status": "LIVED",
+          "line": 4,
+          "column": 7
+        },
+        {
+          "type": "CONDITIONALS_NEGATION",
+          "status": "KILLED",
+          "line": 4,
+          "column": 7
+        },
+        {
+          "type": "ARITHMETIC_BASE",
+          "status": "NOT COVERED",
+          "line": 10,
+          "column": 38
+        }
+      ]
+    }
+  ],
+  "test_efficacy": 50,
+  "mutations_coverage": 66.66666666666666,
+  "mutants_total": 2,
+  "mutants_killed": 1,
+  "mutants_lived": 1,
+  "mutants_not_viable": 0,
+  "mutants_not_covered": 1,
+  "elapsed_time": 1.107300458,
+  "mutator_statistics": {
+    "arithmetic_base": 1,
+    "conditionals_negation": 1,
+    "conditionals_boundary": 1
+  }
+}
