@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.0](https://github.com/ayni-oss/ayni/compare/ayni-v0.17.1...ayni-v0.18.0) (2026-12-20)
+
+
+### Features
+
+* **cli:** improve five-language checks and automate managed CI setup ([#135](https://github.com/ayni-oss/ayni/issues/135)) ([86401bd](https://github.com/ayni-oss/ayni/commit/86401bdef47f6f825c453e23efb105561eb02f7c))
+
 ## [0.17.1](https://github.com/ayni-oss/ayni/compare/ayni-v0.17.0...ayni-v0.17.1) (2026-11-01)
 
 
