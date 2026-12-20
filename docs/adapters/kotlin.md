@@ -113,6 +113,12 @@ it runs the complete suite and emits JUnit plus exactly one coverage report
 family. Missing, malformed, or ambiguous dual-family evidence fails both rows
 closed.
 
+The CLI supplies a Gradle init script to place each signal’s build and reports
+under `$AYNI_WORK_DIR/<signal>/` for both host and managed runs. This isolates
+PIT and Detekt results from previous builds. Custom wrappers must forward the
+supplied Gradle options and use the project build directory. Use
+[`--keep-work`](../product/config.md#quality-work-and-cleanup) to inspect raw reports.
+
 Size requires a budget entry and complexity requires `fn_cyclomatic`; either
 missing value produces a clear collector error. Coverage thresholds and
 dependency rules are optional: without `line_percent`, coverage has no policy

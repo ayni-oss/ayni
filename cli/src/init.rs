@@ -18,7 +18,11 @@ pub(crate) fn run(operation: InitOperation, registry: &AdapterRegistry) -> ExitC
     }
 }
 
-fn init(repo_root: &Path, write: bool, registry: &AdapterRegistry) -> Result<String, String> {
+pub(crate) fn init(
+    repo_root: &Path,
+    write: bool,
+    registry: &AdapterRegistry,
+) -> Result<String, String> {
     let root = repo_root.canonicalize().map_err(|error| {
         format!(
             "failed to establish repository root {}: {error}",

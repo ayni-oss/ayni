@@ -24,6 +24,7 @@ pub(crate) struct Request {
     pub root: Option<String>,
     pub output_mode: OutputArg,
     pub debug: bool,
+    pub keep_work: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -54,6 +55,9 @@ pub(crate) fn run(mut request: Request) -> Result<RunOutcome, Error> {
     });
     crate::host_prerequisites::validate(&workspace_root, &policy, host_checks)
         .map_err(Error::execution)?;
+    let _work =
+        crate::storage::Work::start(&workspace_root, &mut planning.targets, request.keep_work)
+            .map_err(Error::execution)?;
     for target in &mut planning.targets {
         target.run_context.cancellation = signal_cancellation.token();
     }
@@ -563,6 +567,7 @@ fn collect_rows(
         ) {
             Ok(row) => rows.push(row),
             Err(error) => {
+                target.record_error(request.kind, &error.to_string());
                 if request.debug {
                     eprintln!("[{}] collection incomplete: {error}", target.language);
                 }

@@ -33,6 +33,8 @@ pub fn collect(context: &RunContext) -> CollectorResult {
         });
     }
 
+    let isolated = super::work::mutation_context(context).map_err(CollectorError::Adapter)?;
+    let context = &isolated;
     let (program, args) = run_command(context);
     let junit_args = report_args(&args).map_err(CollectorError::Adapter)?;
     let run_output = run_command_for_context_structured(context, &program, &args)?;

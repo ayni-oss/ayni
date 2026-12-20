@@ -333,7 +333,7 @@ fn execute_checks(
     operation: &ImpactOperation,
     cancellation: &CancellationToken,
 ) -> Result<CollectedImpact, Error> {
-    let planning = build_analyze_targets(
+    let mut planning = build_analyze_targets(
         workspace_root,
         policy,
         None,
@@ -343,6 +343,9 @@ fn execute_checks(
         registry,
     )
     .map_err(Error::input)?;
+    let _work =
+        crate::storage::Work::start(workspace_root, &mut planning.targets, operation.keep_work)
+            .map_err(Error::execution)?;
     let targets = planning
         .targets
         .iter()
@@ -535,6 +538,7 @@ args = ["combined.sh"]
             repository_completion_required: true,
         };
         let op = ImpactOperation {
+            keep_work: false,
             config: root.join(".ayni.toml"),
             base: "HEAD".into(),
             output: OutputFormat::Human,

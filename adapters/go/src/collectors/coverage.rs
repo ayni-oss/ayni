@@ -24,7 +24,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     let test_output = match run_tool_for_context(context, &test_program, &test_args) {
         Ok(output) => output,
         Err(error) => {
-            remove_profile(&profile_path);
+            remove_profile(context, &profile_path);
             return Err(error.into());
         }
     };
@@ -36,7 +36,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
         test_engine,
         &test_output,
     );
-    remove_profile(&profile_path);
+    remove_profile(context, &profile_path);
     Ok(coverage)
 }
 
@@ -55,7 +55,7 @@ where
     ) {
         Ok(output) => output,
         Err(error) => {
-            remove_profile(&profile_path);
+            remove_profile(context, &profile_path);
             return Err(error.into());
         }
     };
@@ -74,7 +74,7 @@ where
         test_engine,
         &output,
     );
-    remove_profile(&profile_path);
+    remove_profile(context, &profile_path);
     Ok((test, coverage))
 }
 
@@ -82,7 +82,11 @@ fn prepare_coverage_profile(context: &RunContext) -> Result<std::path::PathBuf, 
     prepare_report_path(context, "go", "coverage.out").map_err(CollectorError::Adapter)
 }
 
-fn remove_profile(profile_path: &std::path::Path) {
+fn remove_profile(context: &RunContext, profile_path: &std::path::Path) {
+    // The CLI lease owns these reports, including deliberate debug retention.
+    if ayni_adapters_common::reports::work_dir(context).is_some() {
+        return;
+    }
     let _ = fs::remove_file(profile_path);
 }
 

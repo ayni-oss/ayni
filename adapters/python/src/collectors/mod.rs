@@ -13,6 +13,7 @@ pub mod mutation;
 pub mod size;
 pub mod test;
 pub mod util;
+mod work;
 
 #[derive(Debug, Default)]
 pub struct PythonCollector;

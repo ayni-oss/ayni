@@ -6,7 +6,7 @@ use walkdir::WalkDir;
 
 const MANAGED_OUTPUT_ROOT: &str = "AYNI_GRADLE_OUTPUT_ROOT";
 const OUTPUT_INIT_SCRIPT: &str = r#"gradle.beforeProject { project ->
-    def outputRoot = new File(System.getenv("AYNI_GRADLE_OUTPUT_ROOT"))
+    def outputRoot = new File(System.getenv("AYNI_WORK_DIR") ?: System.getenv("AYNI_GRADLE_OUTPUT_ROOT"))
     def projectKey = project.path == ":" ? "root" : project.path.substring(1).replace(':', '/')
     project.layout.buildDirectory.set(new File(outputRoot, System.getProperty("ayni.signal") + "/" + projectKey + "/build"))
 }
@@ -156,6 +156,11 @@ pub fn prepare_gradle_execution(context: &RunContext, kind: SignalKind) -> Resul
         }
         return Ok(());
     };
+    if ayni_adapters_common::reports::work_dir(context).is_some()
+        && root.canonicalize().ok().as_ref() != Some(&root)
+    {
+        return Err(format!("invalid Gradle work directory {}", root.display()));
+    }
     let signal_root = root.join(signal_name(kind));
     match fs::remove_dir_all(&signal_root) {
         Ok(()) => {}
@@ -185,6 +190,9 @@ pub fn report_root(context: &RunContext, kind: SignalKind) -> PathBuf {
 }
 
 fn managed_output_root(context: &RunContext) -> Option<PathBuf> {
+    if let Some(dir) = ayni_adapters_common::reports::work_dir(context) {
+        return Some(dir);
+    }
     context
         .execution
         .environment

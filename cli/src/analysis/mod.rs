@@ -92,6 +92,23 @@ pub(crate) struct AnalyzeTarget {
     pub(crate) language: Language,
     pub(crate) root: String,
     pub(crate) run_context: RunContext,
+    errors: Arc<Mutex<BTreeMap<SignalKind, String>>>,
+}
+
+impl AnalyzeTarget {
+    pub(crate) fn record_error(&self, kind: SignalKind, error: &str) {
+        let detail = error
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .take(512)
+            .collect();
+        self.errors
+            .lock()
+            .expect("target collection errors")
+            .insert(kind, detail);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -202,6 +219,7 @@ pub(crate) fn build_analyze_targets(
                 debug,
             };
             targets.push(AnalyzeTarget {
+                errors: Default::default(),
                 language,
                 root,
                 run_context,

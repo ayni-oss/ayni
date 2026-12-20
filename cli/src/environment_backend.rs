@@ -166,7 +166,7 @@ pub(crate) fn prune(operation: EnvPruneOperation, registry: &AdapterRegistry) ->
     }
 }
 
-fn current_plan(
+pub(crate) fn current_plan(
     repo_root: &Path,
     registry: &AdapterRegistry,
 ) -> Result<(std::path::PathBuf, EnvironmentPlan), ayni_environment::BackendError> {
@@ -196,7 +196,7 @@ fn current_plan(
     Ok((root, plan))
 }
 
-fn dependency_preparations(
+pub(crate) fn dependency_preparations(
     repo_root: &Path,
     registry: &AdapterRegistry,
     plan: &EnvironmentPlan,

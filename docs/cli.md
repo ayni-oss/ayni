@@ -10,6 +10,10 @@ This document contains the help content for the `ayni` command-line program.
 
 * [`ayni`↴](#ayni)
 * [`ayni init`↴](#ayni-init)
+* [`ayni storage`↴](#ayni-storage)
+* [`ayni prune`↴](#ayni-prune)
+* [`ayni ci`↴](#ayni-ci)
+* [`ayni ci setup`↴](#ayni-ci-setup)
 * [`ayni env`↴](#ayni-env)
 * [`ayni env show`↴](#ayni-env-show)
 * [`ayni env doctor`↴](#ayni-env-doctor)
@@ -48,6 +52,9 @@ Reproducible environments, focused feedback, explicit completion evidence
 ###### **Subcommands:**
 
 * `init` — Preview or write a minimal policy from adapter-owned project discovery
+* `storage` — Show repository-local storage, including active and reclaimable quality work
+* `prune` — Preview or remove inactive Ayni quality work, including runs saved with --keep-work
+* `ci` — Configure repository quality checks for continuous integration
 * `env` — Inspect and manage the repository code environment
 * `tools` — Preview signal-tool declarations, baseline drift, and blockers
 * `contract` — Inspect the repository quality contract
@@ -72,6 +79,89 @@ Preview or write a minimal policy from adapter-owned project discovery
   Default value: `.`
 * `--dry-run` — Print the proposed policy without writing it (the default behavior)
 * `--write` — Create `.ayni.toml`; refuses to overwrite an existing policy
+
+
+
+## `ayni storage`
+
+Show repository-local storage, including active and reclaimable quality work
+
+**Usage:** `ayni storage [OPTIONS]`
+
+###### **Options:**
+
+* `--repo-root <REPO_ROOT>` — Repository to inspect. No configuration, lock or container engine is required
+
+  Default value: `.`
+* `--output <OUTPUT>` — Render a human-readable report or one JSON document
+
+  Default value: `human`
+
+  Possible values:
+  - `human`:
+    Human-readable terminal output
+  - `json`:
+    One deterministic JSON document on stdout
+
+
+
+
+## `ayni prune`
+
+Preview or remove inactive Ayni quality work, including runs saved with --keep-work
+
+**Usage:** `ayni prune [OPTIONS]`
+
+###### **Options:**
+
+* `--repo-root <REPO_ROOT>` — Repository to inspect. No configuration, lock or container engine is required
+
+  Default value: `.`
+* `--output <OUTPUT>` — Render a human-readable report or one JSON document
+
+  Default value: `human`
+
+  Possible values:
+  - `human`:
+    Human-readable terminal output
+  - `json`:
+    One deterministic JSON document on stdout
+
+* `--apply` — Remove the listed candidates. Without this flag the command is read-only
+
+
+
+## `ayni ci`
+
+Configure repository quality checks for continuous integration
+
+**Usage:** `ayni ci <COMMAND>`
+
+###### **Subcommands:**
+
+* `setup` — Prepare a local policy, managed lock and reviewable CI configuration
+
+
+
+## `ayni ci setup`
+
+Prepare a local policy, managed lock and reviewable CI configuration
+
+**Usage:** `ayni ci setup [OPTIONS] --provider <PROVIDER>`
+
+###### **Options:**
+
+* `--repo-root <REPO_ROOT>` — Repository to configure
+
+  Default value: `.`
+* `--provider <PROVIDER>` — Generate GitHub Actions, GitLab CI, or both
+
+  Possible values: `github`, `gitlab`, `both`
+
+* `--dry-run` — Preview local files without resolving versions or writing (default)
+* `--write` — Create missing policy and lock files and update owned CI files
+* `--check` — Exit nonzero for missing, stale or edited configuration without writing
+* `--image <REFERENCE@sha256:DIGEST>` — Run in a digest-pinned repository image instead of building with Docker
 
 
 
@@ -387,6 +477,7 @@ Run only the test signal
     Deterministic Markdown output
 
 * `--debug` — Print raw command diagnostics
+* `--keep-work` — Keep this run’s raw work for debugging until an explicit ayni prune --apply
 * `--file <FILE>`
 * `--package <PACKAGE>`
 * `--name <NAME>`
@@ -422,6 +513,7 @@ Run only the coverage signal
     Deterministic Markdown output
 
 * `--debug` — Print raw command diagnostics
+* `--keep-work` — Keep this run’s raw work for debugging until an explicit ayni prune --apply
 
 
 
@@ -454,6 +546,7 @@ Run only the size signal
     Deterministic Markdown output
 
 * `--debug` — Print raw command diagnostics
+* `--keep-work` — Keep this run’s raw work for debugging until an explicit ayni prune --apply
 * `--file <FILE>`
 
 
@@ -487,6 +580,7 @@ Run only the complexity signal
     Deterministic Markdown output
 
 * `--debug` — Print raw command diagnostics
+* `--keep-work` — Keep this run’s raw work for debugging until an explicit ayni prune --apply
 * `--file <FILE>`
 * `--package <PACKAGE>`
 
@@ -521,6 +615,7 @@ Run only the dependency signal
     Deterministic Markdown output
 
 * `--debug` — Print raw command diagnostics
+* `--keep-work` — Keep this run’s raw work for debugging until an explicit ayni prune --apply
 * `--file <FILE>`
 * `--package <PACKAGE>`
 
@@ -555,6 +650,7 @@ Run only the mutation signal
     Deterministic Markdown output
 
 * `--debug` — Print raw command diagnostics
+* `--keep-work` — Keep this run’s raw work for debugging until an explicit ayni prune --apply
 
 
 
@@ -623,6 +719,7 @@ Execute the quality work affected by a change
     Deterministic Markdown output
 
 * `--debug` — Print raw command diagnostics
+* `--keep-work` — Keep this run’s raw work for debugging until an explicit ayni prune --apply
 
 
 
@@ -650,6 +747,7 @@ Run the complete repository quality contract
     Deterministic Markdown output
 
 * `--debug` — Print raw command diagnostics
+* `--keep-work` — Keep this run’s raw work for debugging until an explicit ayni prune --apply
 
 
 

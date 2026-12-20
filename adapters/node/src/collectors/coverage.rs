@@ -237,7 +237,9 @@ fn coverage_override_command(
 }
 
 fn managed_coverage_directory(context: &RunContext) -> std::path::PathBuf {
-    let directory = context.workdir.join("coverage");
+    let directory = ayni_adapters_common::reports::work_dir(context)
+        .unwrap_or_else(|| context.workdir.clone())
+        .join("coverage");
     if directory.is_absolute() {
         directory
     } else {
@@ -267,7 +269,7 @@ fn vitest_args_start(program: &str, args: &[String]) -> usize {
         .map_or(args.len(), |index| index + 1)
 }
 
-/// Ayni reads this report from the target workdir, so it must not be redirected
+/// Ayni reads this report from the target work directory. Prevent redirection
 /// by a repository Vitest configuration or an earlier override argument.
 fn enforce_managed_coverage_report_destination(
     args: &mut Vec<String>,

@@ -163,7 +163,9 @@ fn prefer_suite_failure_message(
 }
 
 fn report_path(context: &RunContext) -> std::path::PathBuf {
-    let path = context.workdir.join(".vitest/json/output.json");
+    let path = ayni_adapters_common::reports::work_dir(context)
+        .unwrap_or_else(|| context.workdir.clone())
+        .join(".vitest/json/output.json");
     std::path::absolute(&path).unwrap_or(path)
 }
 

@@ -75,6 +75,7 @@ impl<T> SchedulerQueue<T> {
 pub(crate) struct AnalyzeOptions {
     pub(crate) output_mode: OutputArg,
     pub(crate) debug: bool,
+    pub(crate) keep_work: bool,
 }
 
 impl AnalyzeTarget {
@@ -286,6 +287,8 @@ fn collect_coverage_backed_with_ui(
             Ok(vec![test_row, coverage_row])
         }
         Err(error) => {
+            target.record_error(SignalKind::Test, &error);
+            target.record_error(SignalKind::Coverage, &error);
             test_tool.line(error.clone());
             coverage_tool.line(error);
             test_tool.finished(ui::runner::ToolState::Failed);
@@ -317,6 +320,7 @@ fn collect_signal_with_ui(
             // Adapter, configuration, and parsing failures are not tool
             // outcomes. Leave their planned row absent so reconciliation
             // records incomplete collection evidence for this target.
+            target.record_error(kind, &error);
             tool.line(error);
             tool.finished(ui::runner::ToolState::Failed);
             Ok(None)

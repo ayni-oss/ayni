@@ -9,7 +9,6 @@ use std::time::Duration;
 
 pub(crate) const SIGNALS_ARTIFACT: &str = ".ayni/last/signals.json";
 pub(crate) const VERIFY_SIGNALS_ARTIFACT: &str = ".ayni/verify/last/signals.json";
-pub(super) const ARTIFACTS_DIR: &str = ".ayni/last";
 
 pub(super) fn build_artifact_metadata(
     config_path: &Path,
@@ -275,11 +274,48 @@ pub(crate) fn serialize_artifact(artifact: &RunArtifact) -> Result<String, Strin
         .map_err(|error| format!("failed to serialize artifact: {error}"))
 }
 
+/// Validate each ancestor before touching evidence. A checkout can already
+/// contain a symlink at any level, even before a work lease is acquired.
+pub(super) fn artifact_destination(
+    root: &Path,
+    relative_path: &str,
+    create: bool,
+) -> Result<PathBuf, String> {
+    let relative = Path::new(relative_path);
+    let mut parent = root.to_path_buf();
+    for component in relative
+        .parent()
+        .ok_or("missing evidence parent")?
+        .components()
+    {
+        let std::path::Component::Normal(name) = component else {
+            return Err("invalid evidence directory".into());
+        };
+        parent.push(name);
+        let checked = if create {
+            crate::storage::ensure_directory(&parent)
+        } else {
+            crate::storage::require_directory(&parent)
+        };
+        match checked {
+            Err(error) if !create && error.kind() == std::io::ErrorKind::NotFound => break,
+            Err(error) => {
+                return Err(format!(
+                    "invalid evidence directory {}: {error}",
+                    parent.display()
+                ));
+            }
+            Ok(()) => {}
+        }
+    }
+    Ok(root.join(relative))
+}
+
 /// Remove evidence that cannot describe the current invocation, such as after
 /// contract validation fails before target planning. Absence is safer than a
 /// prior successful artifact whose contract digest no longer matches.
 pub(crate) fn invalidate_artifact_at(repo_root: &Path, relative_path: &str) -> Result<(), String> {
-    let destination = repo_root.join(relative_path);
+    let destination = artifact_destination(repo_root, relative_path, false)?;
     match fs::remove_file(&destination) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -294,27 +330,20 @@ pub(crate) fn persist_artifact_at(
     relative_path: &str,
     serialized: &str,
 ) -> Result<(), String> {
-    let destination = repo_root.join(relative_path);
-    let parent = destination
-        .parent()
-        .ok_or_else(|| format!("artifact path {relative_path} has no parent"))?;
-    fs::create_dir_all(parent).map_err(|error| {
-        format!("failed to create artifact directory for {relative_path}: {error}")
+    use std::io::Write;
+    let destination = artifact_destination(repo_root, relative_path, true)?;
+    let parent = destination.parent().expect("checked artifact parent");
+    let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|error| {
+        format!("failed to create temporary artifact for {relative_path}: {error}")
     })?;
-    let file_name = destination
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("artifact path {relative_path} has no file name"))?;
-    let temporary = parent.join(format!(".{file_name}.tmp-{}", std::process::id()));
-    fs::write(&temporary, serialized).map_err(|error| {
-        format!("failed to write temporary artifact for {relative_path}: {error}")
-    })?;
-    if let Err(error) = fs::rename(&temporary, &destination) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!(
-            "failed to atomically replace {relative_path}: {error}"
-        ));
-    }
+    temporary
+        .write_all(serialized.as_bytes())
+        .map_err(|error| {
+            format!("failed to write temporary artifact for {relative_path}: {error}")
+        })?;
+    temporary
+        .persist(&destination)
+        .map_err(|error| format!("failed to atomically replace {relative_path}: {error}"))?;
     Ok(())
 }
 

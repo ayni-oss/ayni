@@ -116,14 +116,14 @@ Enabled checks come from `[checks]`. Configure roots in `[node].roots`
 coverage-backed execution that must emit both a Vitest JSON test report and a
 new coverage summary.
 
-Test evidence may come from stdout/stderr or Vitest 5's default
-`.vitest/json/output.json` file in the target workdir. Ayni removes the prior
-file before normal, focused, and coverage-backed test runs; missing or invalid
-new evidence fails closed. Default Vitest commands explicitly set the absolute
-report path so package selection and Vitest root configuration cannot redirect it.
+Test evidence may come from stdout/stderr or
+`$AYNI_WORK_DIR/.vitest/json/output.json`. Default Vitest commands set the
+absolute path inside the [invocation's work directory](../product/config.md#quality-work-and-cleanup).
+Update wrappers that hard-code the project’s `.vitest` path to emit JSON on
+stdout or use the supplied directory.
 
 Ayni appends an absolute
-`--coverage.reportsDirectory=<target>/coverage` option to coverage commands so
+`--coverage.reportsDirectory=$AYNI_WORK_DIR/coverage` option to coverage commands so
 repository Vitest root configuration cannot redirect the managed summary path. Missing either evidence type fails both rows closed. Node
 mutation is unavailable, including through
 `[node.tooling.mutation]`: Ayni rejects the signal instead of treating command
