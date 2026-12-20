@@ -29,7 +29,7 @@ elif args[0]=='cp':
     if os.environ['MODE']=='different-cli' and not Path('build-called').exists():
         Path(args[-1]).write_bytes(b'different CLI with the same version')
     else: shutil.copyfile(os.environ['AYNI_CI_CLI'],args[-1])
-elif args[0]=='run' and args[-1]=='/bin/true':
+elif args[0]=='run' and args[-1] in ('/bin/true','__verify-runtime'):
     sys.exit(1 if os.environ['MODE']=='invalid-runtime' and not Path('build-called').exists() else 0)
 elif args[0]=='run' and args[-1]!='/bin/true':
     if os.environ['MODE']!='missing-evidence':
@@ -63,7 +63,8 @@ class LauncherTests(unittest.TestCase):
             env = dict(os.environ, PATH=f"{root}:{os.environ['PATH']}", MODE=mode,
                 AYNI_CI_CLI=str(root / "ayni"), AYNI_CI_REPOSITORY="Org/Repo",
                 AYNI_CI_PLATFORM="linux/amd64", AYNI_CI_REPORT=str(root / "report.md"),
-                AYNI_CI_EXECUTOR="", GITHUB_OUTPUT=str(root / "outputs"))
+                AYNI_CI_EXECUTOR="", AYNI_CI_CHECKOUT_SHA="a"*40 if mode=="checkout" else "",
+                GITHUB_OUTPUT=str(root / "outputs"))
             result = subprocess.run(["bash", str(SCRIPT)], cwd=root, env=env,
                                     capture_output=True, text=True)
             commands = [json.loads(line) for line in (root / "commands").read_text().splitlines()]
@@ -75,6 +76,15 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(built)
         self.assertEqual(commands[0][-1], "ghcr.io/org/repo:ayni-" + "a" * 64)
         self.assertTrue(all(IMAGE in args for args in commands if args[0] == "run"))
+
+    def test_checkout_hit_probes_read_only_before_single_activation(self):
+        status, built, commands, _ = self.launch("checkout")
+        self.assertEqual(status, 0)
+        self.assertFalse(built)
+        probe, check = [args for args in commands if args[0] == "run"]
+        self.assertEqual(probe[-1], "__verify-runtime")
+        self.assertIn("target=/workspace,readonly", " ".join(probe))
+        self.assertIn("check", check)
 
     def test_cache_miss_builds_then_checks(self):
         status, built, _, _ = self.launch("miss")

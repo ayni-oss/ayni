@@ -1,9 +1,37 @@
 //! Repository path normalization shared by all adapters.
 
-use ayni_core::AyniPolicy;
+use ayni_core::{AyniPolicy, Scope};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+
+/// Translate a runner's test file into a selector accepted by `verify --file`.
+/// Relative report paths refer to the adapter's configured test directory.
+pub fn test_file_selector(scope: &Scope, file: &str) -> Option<String> {
+    let root = Path::new(&scope.workspace_root);
+    let target = scope
+        .path
+        .as_ref()
+        .map_or_else(|| root.to_path_buf(), |path| root.join(path));
+    let portable = file.replace('\\', "/");
+    let file = Path::new(&portable);
+    let reported = if file.is_relative() && root.join(file).starts_with(&target) {
+        // Some runners report from the repository root even when invoked
+        // inside a nested package. Do not duplicate that package prefix.
+        root.join(file)
+    } else {
+        target.join(file)
+    };
+    let relative = reported.strip_prefix(&target).ok()?;
+    if relative.as_os_str().is_empty()
+        || relative
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    Some(to_repo_relative_path(root, &reported))
+}
 
 /// Validates the filesystem boundary for every enabled configured language
 /// root before adapters inspect or execute it.
@@ -101,6 +129,34 @@ mod tests {
     use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
+
+    #[test]
+    fn report_paths_are_confined_to_the_configured_test_root() {
+        let scope = ayni_core::Scope {
+            workspace_root: "/repo".into(),
+            path: Some("apps/api".into()),
+            ..Default::default()
+        };
+        for path in [
+            "tests/case.ts",
+            r"tests\case.ts",
+            "apps/api/tests/case.ts",
+            "/repo/apps/api/tests/case.ts",
+        ] {
+            assert_eq!(
+                super::test_file_selector(&scope, path).as_deref(),
+                Some("apps/api/tests/case.ts")
+            );
+        }
+        for path in [
+            "",
+            "../other/case.ts",
+            r"..\other\case.ts",
+            "/repo/other/case.ts",
+        ] {
+            assert!(super::test_file_selector(&scope, path).is_none());
+        }
+    }
 
     #[test]
     fn relativizes_with_forward_slashes() {

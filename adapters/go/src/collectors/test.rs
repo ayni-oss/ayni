@@ -71,9 +71,25 @@ pub fn collect_selected(
         }
     }
     if let Some(name) = &selection.name {
-        args.extend([String::from("-run"), format!("^{name}$")]);
+        args.extend([String::from("-run"), exact_test_pattern(name)]);
     }
     collect_with_command(context, program, args)
+}
+
+fn exact_test_pattern(name: &str) -> String {
+    // Go matches each slash-delimited subtest as a separate regular expression.
+    name.split('/')
+        .map(|part| format!("^{}$", regex::escape(part)))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[test]
+fn subtest_filter_is_literal_and_anchors_every_component() {
+    assert_eq!(
+        exact_test_pattern("TestA/a+b/1.2[ok]"),
+        r"^TestA$/^a\+b$/^1\.2\[ok\]$"
+    );
 }
 
 fn collect_with_command(

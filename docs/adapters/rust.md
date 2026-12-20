@@ -4,11 +4,15 @@
 
 Rust roots are directories containing `Cargo.toml`; discovery skips `target`,
 `.git`, and `node_modules`. A manifest with `[workspace]` is a workspace
-controller, while the repository root is analyzed only when its manifest also
-has `[package]`. Cargo commands for a member run from its workspace root.
+controller. Ayni checks workspace membership and exclusions before selecting a
+controller. The generated policy groups workspace members under that root and
+keeps independent projects separate. Default test and coverage commands use
+`--workspace` at a workspace root, including virtual workspaces. When a policy
+specifies a member, Ayni runs Cargo from the controller with `--package` and
+the manifest package name. Explicit override arguments own their scope.
 
 `cargo` and a Rust toolchain remain prerequisites when running outside an image.
-execution. `ayni env show` discovers Rust requirements and `ayni env lock`
+`ayni env show` discovers Rust requirements and `ayni env lock`
 resolves exact runtime versions through `mise` and records adapter-pinned
 Cargo signal-tool versions; locking
 does not install tools or modify the checkout. `env build` stages the locked
@@ -29,7 +33,7 @@ ownership contract is ancestry-based.
 | `size` | built-in Rust source scan | no external tool |
 | `complexity` | `rust-code-analysis-cli`; Cargo metadata | managed: `rust-code-analysis-cli` pinned to `0.0.25` plus exact-toolchain Cargo; host: no version enforced |
 | `deps` | Cargo workspace/dependency graph scan | managed: Cargo from the exact locked Rust toolchain; host: no version enforced |
-| `mutation` | unsupported | Rust mutation measurement is not supported; enabling it fails explicitly before tool execution |
+| `mutation` | cargo-mutants 27.0.0 | experimental, opt-in |
 
 ## Reconciliation baselines
 
@@ -65,12 +69,14 @@ The accepted Rust selectors are:
 | `size` | yes | no | no |
 | `complexity` | yes | yes | no |
 | `deps` | yes | yes | no |
-| `mutation` | unsupported | unsupported | unsupported |
+| `mutation` | no | no | no |
 
 Rust source files do not map reliably to Cargo test targets, so use package and
 test-name filters for `test`. `--name` is test-only, and `--file` cannot be
 combined with `--package`. Unsupported or ambiguous selectors are rejected
-before Cargo or another tool runs.
+before Cargo or another tool runs. Standard Cargo failures with complete test
+names produce a name filter. Ayni keeps the broader rerun when the reported
+names do not account for every failed test.
 
 Verification commands carry their originating contract and target, for example:
 `ayni verify test --config './.ayni.toml' --language rust --root '.' --package
@@ -101,8 +107,13 @@ dependency edges in `[rust.deps.forbidden]`. Command overrides are optional in
 `command` and may set `args`. With both signals enabled,
 `[rust.tooling].coverage_satisfies_test = true` opts repository `check` into one
 coverage-backed execution that must emit both Cargo test summaries and
-cargo-llvm-cov JSON. Missing either evidence type fails both rows closed. Rust
-mutation is unsupported, including command overrides.
+cargo-llvm-cov JSON. Missing either evidence type fails both rows closed.
+
+Ayni runs `cargo mutants` with one worker in a disposable copy. It requires a
+passing baseline and checks every outcome against the totals and exit status in
+`mutants.out/outcomes.json`. The workspace root uses `--workspace`. A member
+root uses Cargo's member selection. A `[rust.tooling.mutation]` override must
+accept an appended `--output` directory and follow the same report contract.
 
 Size requires at least one budget entry and complexity requires
 `fn_cyclomatic`; either missing value produces a clear collector error. Rust
@@ -118,7 +129,10 @@ are forbidden.
 
 Shared boundary rules are defined under [Threshold semantics](../product/config.md#threshold-semantics).
 Rust supports independent line and branch coverage; every configured metric
-must have finite, parseable evidence or the coverage row fails closed.
+must have finite, parseable evidence or the coverage row fails closed. Even
+without thresholds, the report must supply a line or branch percentage between
+0 and 100. LLVM reports need a single aggregate record with totals. Individual
+file summaries cannot establish workspace coverage.
 
 ## Configuration Example
 

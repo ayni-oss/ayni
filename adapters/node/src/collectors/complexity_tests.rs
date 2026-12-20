@@ -47,6 +47,7 @@ fn same_line_functions_keep_distinct_serializable_findings() {
     };
     let row = collect(&context).expect("complexity evidence");
     let args = fs::read_to_string(root.join("args.txt")).expect("arguments");
+    assert!(args.contains(r#"complexity: ["error", 1]"#));
     assert!(args.contains(
         "--ignore-pattern\n**/{node_modules,.git,.ayni,.svelte-kit,build,dist,coverage}/**"
     ));
@@ -78,4 +79,19 @@ fn same_line_functions_keep_distinct_serializable_findings() {
     let bytes = serde_json::to_vec(&artifact).expect("serialize complete artifact");
     let decoded: RunArtifact = serde_json::from_slice(&bytes).expect("decode artifact");
     assert_eq!(decoded, artifact);
+
+    for invalid in [
+        r#"[{}]"#,
+        r#"[{"filePath":"app.ts","messages":[{"ruleId":"complexity","message":"threshold 2 exceeded"}]}]"#,
+        r#"[{"filePath":"app.ts","messages":[{"message":"cannot parse"}]}]"#,
+    ] {
+        fs::write(root.join("report.json"), invalid).unwrap();
+        let row = collect(&context).unwrap();
+        assert!(!row.pass);
+        let SignalResult::Complexity(result) = row.result else {
+            panic!("wrong result")
+        };
+        assert!(result.failure.is_some());
+        assert_eq!(result.measured_functions, 0);
+    }
 }

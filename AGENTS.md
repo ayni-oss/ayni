@@ -118,7 +118,7 @@ cargo doc-cli > docs/cli.md
   tool catalogs, and collector behavior inside the owning language adapter.
   The CLI may orchestrate adapters but must not hard-code language-specific
   root markers, lockfiles, package managers, or tool behavior.
-- Keep `env` lifecycle commands and `check --host` runnable from the repository
+- Keep `env` lifecycle commands and `check` runnable from the repository
   checkout with local artifacts.
 - Keep the repository-agent quality contract in `.ayni.toml` at repo root.
 - Keep `.ayni/` generated artifacts out of source control.
@@ -141,26 +141,26 @@ cargo doc-cli > docs/cli.md
 - Run `cargo clippy --workspace --all-targets --all-features -- -D warnings`.
 - Run `cargo test --workspace --all-features`.
 - Run `cargo check --workspace --all-features`.
-- If policy behavior changed, run `cargo run -p ayni-cli -- check --host --config ./.ayni.toml`.
+- If policy behavior changed, run `cargo run -p ayni-cli -- check --config ./.ayni.toml`.
 
 ## Quality Command Index
 
 - classic: formatting, linting, tests, and compile check as listed above
 - contract: `cargo run -p ayni-cli -- contract show --config ./.ayni.toml`
-- check: `cargo run -p ayni-cli -- check --host --config ./.ayni.toml`
+- check: `cargo run -p ayni-cli -- check --config ./.ayni.toml`
 - full: run classic gates, then check
 
 ## Ayni (Rust)
 
 - `env show`, multi-language `env lock`, and the lock-driven OCI `env doctor`,
-  `env build`, `env shell`, and `env run` lifecycle are implemented for Rust,
+  `env build`, `env storage`, and `env prune` lifecycle are implemented for Rust,
   npm/pnpm Node, Go modules, uv Python, and locked Gradle Kotlin. Do not substitute
   removed `install` behavior.
 - `cargo run -p ayni-cli -- agents sync --repo-root .` is the only command that
   creates or refreshes the Ayni-managed `AGENTS.md` block.
 - `cargo test -p <pkg>` runs package-scoped tests.
-- `cargo run -p ayni-cli -- check --host --config ./.ayni.toml`
-  runs repository completion analysis for this checkout, which does not commit an environment lock.
+- `cargo run -p ayni-cli -- check --config ./.ayni.toml`
+  runs repository completion analysis for this checkout. CI runs the same command inside its locked image.
 - Artifact output: `.ayni/last/signals.json`.
 
 <!-- AYNI:BEGIN -->
@@ -180,21 +180,15 @@ Use `ayni verify list` to list exact commands from the last repository artifact,
 then rerun the exact verification command supplied by a finding. For a change-scoped
 loop, run `ayni impact show --base <revision>` and then `ayni impact run`,
 copying the same explicit base. Impact success is not repository completion;
-during development, run one unscoped `ayni check --host` at the caller's
-completion boundary.
-
-Run quality commands directly; never wrap them in `ayni env run`. Treat `env
-shell` and `env run` as intentional advanced access because they mount the
-checkout read-write and do not produce normalized quality evidence.
+at the caller's completion boundary, run one unscoped `ayni check`.
 
 Treat incomplete or missing required artifacts as failure, and never loosen
 `.ayni.toml` merely to silence a finding.
 
-During development, use explicit host execution for the full repository
-completion gate; CI runs the managed default:
+Quality commands use the current workspace and current execution environment:
 
 ```sh
-ayni check --host
+ayni check
 ```
 
 A non-zero exit code means the quality contract was not satisfied: a signal

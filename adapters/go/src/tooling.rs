@@ -2,6 +2,8 @@
 use ayni_core::{ManagedToolSpec, ToolBaseline, ToolIntegration};
 
 pub const GOCYCLO_VERSION: &str = "0.6.0";
+// The 0.6 line builds on Go 1.25/1.26. Gremlins 0.7+ requires Go 1.27.
+pub const GREMLINS_VERSION: &str = "0.6.0";
 pub static GO_TOOLS: &[ManagedToolSpec] = &[
     ManagedToolSpec::runtime("go"),
     ManagedToolSpec {
@@ -9,6 +11,13 @@ pub static GO_TOOLS: &[ManagedToolSpec] = &[
         baseline: ToolBaseline::Exact(GOCYCLO_VERSION),
         integration: ToolIntegration::Isolated {
             provider: "go:github.com/fzipp/gocyclo/cmd/gocyclo",
+        },
+    },
+    ManagedToolSpec {
+        catalog_name: "gremlins",
+        baseline: ToolBaseline::Exact(GREMLINS_VERSION),
+        integration: ToolIntegration::Isolated {
+            provider: "go:github.com/go-gremlins/gremlins/cmd/gremlins",
         },
     },
 ];

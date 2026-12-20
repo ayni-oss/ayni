@@ -1,0 +1,20 @@
+ayni-quality:
+  stage: test
+  inherit:
+    default: [tags]
+  interruptible: true
+  timeout: 1h
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      variables:
+        AYNI_CACHE_POLICY: pull-push
+@RUNNER@
+  script:
+    - bash ci/ayni.sh @LAUNCH@
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - .ayni/ci-report.md
+      - .ayni/last/signals.json

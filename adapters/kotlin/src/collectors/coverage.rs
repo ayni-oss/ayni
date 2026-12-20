@@ -2,14 +2,13 @@ use super::util::{
     combined_gradle_command, find_reports, prepare_combined_gradle_execution, report_root,
     resolve_gradle_task,
 };
-use super::xml::XmlDocument;
 use ayni_adapters_common::collector::{CollectorError, CollectorResult};
 use ayni_adapters_common::exec::{format_command, run_command_for_context_structured};
 use ayni_adapters_common::failure::{
     command_failure_from_output, coverage_metric_failure, setup_failure,
 };
 use ayni_adapters_common::paths::to_repo_relative_path;
-use ayni_adapters_common::xml::Attributes;
+use ayni_adapters_common::xml::{Attributes, XmlDocument};
 use ayni_core::{
     Budget, ConfiguredMetricEvaluation, CoverageBudget, CoverageOffender, CoveragePolicy,
     CoverageResult, Language, Level, Offenders, RunContext, SignalKind, SignalResult, SignalRow,

@@ -1,5 +1,5 @@
 use crate::application::InitOperation;
-use ayni_core::{AdapterRegistry, Language, ProjectLayout, SignalKind};
+use ayni_core::{AdapterRegistry, Language, SignalKind};
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
@@ -18,7 +18,11 @@ pub(crate) fn run(operation: InitOperation, registry: &AdapterRegistry) -> ExitC
     }
 }
 
-fn init(repo_root: &Path, write: bool, registry: &AdapterRegistry) -> Result<String, String> {
+pub(crate) fn init(
+    repo_root: &Path,
+    write: bool,
+    registry: &AdapterRegistry,
+) -> Result<String, String> {
     let root = repo_root.canonicalize().map_err(|error| {
         format!(
             "failed to establish repository root {}: {error}",
@@ -37,14 +41,25 @@ fn init(repo_root: &Path, write: bool, registry: &AdapterRegistry) -> Result<Str
         .iter()
         .filter_map(|adapter| {
             let discovery = adapter.discover_project_roots(&root);
-            let candidate_roots = if discovery.layout == ProjectLayout::ControlledMonorepo
-                && discovery.roots.iter().any(|root| root.path == ".")
-            {
-                vec![String::from(".")]
-            } else {
-                discovery.analyzable_roots()
-            };
-            let roots = minimal_roots(candidate_roots);
+            // Only a runner that actually executes from a discovered
+            // controller can cover a nested test target on its behalf.
+            let mut roots = discovery
+                .analyzable_roots()
+                .into_iter()
+                .map(|name| {
+                    let Some(resolution) = adapter.resolve_execution(&root, &root.join(&name))
+                    else {
+                        return name;
+                    };
+                    discovery
+                        .roots
+                        .iter()
+                        .find(|candidate| root.join(&candidate.path) == resolution.exec_cwd)
+                        .map_or(name, |candidate| candidate.path.clone())
+                })
+                .collect::<Vec<_>>();
+            roots.sort();
+            roots.dedup();
             let test_tools = adapter
                 .catalog()
                 .iter()
@@ -91,25 +106,6 @@ fn init(repo_root: &Path, write: bool, registry: &AdapterRegistry) -> Result<Str
     ))
 }
 
-fn minimal_roots(mut roots: Vec<String>) -> Vec<String> {
-    roots.sort_by_key(|root| (root.split('/').count(), root.clone()));
-    let mut selected = Vec::<String>::new();
-    for root in roots {
-        let nested = selected.iter().any(|ancestor| {
-            ancestor == "."
-                || root == *ancestor
-                || root
-                    .strip_prefix(ancestor)
-                    .is_some_and(|remainder| remainder.starts_with('/'))
-        });
-        if !nested {
-            selected.push(root);
-        }
-    }
-    selected.sort();
-    selected
-}
-
 fn render_policy(discovered: &[(Language, Vec<String>, Vec<&'static str>)]) -> String {
     let languages = discovered
         .iter()
@@ -154,21 +150,30 @@ fn toml_string(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{init, minimal_roots};
+    use super::init;
     use crate::registry::build_registry;
     use std::fs;
     use tempfile::TempDir;
 
     #[test]
-    fn nested_adapter_roots_are_minimized_without_cli_ecosystem_policy() {
-        assert_eq!(
-            minimal_roots(vec![
-                String::from("workspace/member"),
-                String::from("workspace"),
-                String::from("standalone"),
-            ]),
-            vec![String::from("standalone"), String::from("workspace")]
-        );
+    fn retains_independent_nested_projects_and_deduplicates_workspace_execution() {
+        let directory = TempDir::new().unwrap();
+        let root = directory.path();
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("go.mod"), "module root").unwrap();
+        fs::write(root.join("nested/go.mod"), "module nested").unwrap();
+        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=['nested']").unwrap();
+        fs::write(root.join("nested/Cargo.toml"), "[package]\nname='app'").unwrap();
+        fs::create_dir(root.join("independent")).unwrap();
+        fs::write(
+            root.join("independent/Cargo.toml"),
+            "[package]\nname='other'",
+        )
+        .unwrap();
+        let output = init(root, false, &build_registry()).unwrap();
+        let policy = ayni_core::AyniPolicy::parse(&output).unwrap();
+        assert_eq!(policy.go.roots, [".", "nested"]);
+        assert_eq!(policy.rust.roots, [".", "independent"]);
     }
 
     #[test]
