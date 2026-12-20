@@ -1,6 +1,7 @@
 mod complexity;
 mod coverage;
 mod deps;
+mod mutation;
 mod size;
 pub mod test;
 
@@ -69,7 +70,7 @@ fn cargo_subcommand_executable(kind: SignalKind, program: &str, args: &[String])
         return None;
     }
     let subcommand = cargo_subcommand(args)
-        .filter(|subcommand| matches!(*subcommand, "llvm-cov" | "nextest"))
+        .filter(|subcommand| matches!(*subcommand, "llvm-cov" | "nextest" | "mutants"))
         .or_else(|| (kind == SignalKind::Coverage && args.is_empty()).then_some("llvm-cov"))?;
     Some(format!("cargo-{subcommand}"))
 }
@@ -98,7 +99,8 @@ impl SignalCollector for RustCollector {
                 commands
             }
             SignalKind::Deps => vec![String::from("cargo")],
-            SignalKind::Size | SignalKind::Mutation => Vec::new(),
+            SignalKind::Mutation => vec!["cargo".into(), "cargo-mutants".into()],
+            SignalKind::Size => Vec::new(),
         }
     }
 
@@ -167,9 +169,7 @@ impl SignalCollector for RustCollector {
             SignalKind::Size => size::collect(context).map_err(CollectorError::Adapter),
             SignalKind::Complexity => complexity::collect(context),
             SignalKind::Deps => deps::collect(context),
-            SignalKind::Mutation => Err(CollectorError::Adapter(String::from(
-                "mutation is not supported for Rust targets",
-            ))),
+            SignalKind::Mutation => mutation::collect(context),
         };
         finish_collection(Language::Rust, kind, context, result)
     }
@@ -279,7 +279,7 @@ command = "/usr/local/bin/cargo"
     }
 
     #[test]
-    fn mutation_is_rejected_without_invoking_a_tool() {
+    fn mutation_requires_cargo_and_the_pinned_subcommand() {
         let policy: AyniPolicy = toml::from_str(
             r#"
 [checks]
@@ -302,11 +302,10 @@ enabled = ["rust"]
             debug: false,
         };
 
-        let error = RustCollector
-            .collect(SignalKind::Mutation, &context)
-            .expect_err("Rust mutation must be rejected");
-        assert_eq!(error.language, Language::Rust);
-        assert_eq!(error.message, "mutation is not supported for Rust targets");
+        assert_eq!(
+            RustCollector.required_host_executables(SignalKind::Mutation, &context),
+            ["cargo", "cargo-mutants"]
+        );
     }
 
     #[test]

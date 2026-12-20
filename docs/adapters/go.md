@@ -32,7 +32,7 @@ cgo system libraries absent from the base image.
 | `size` | built-in Go source scan | no external tool |
 | `complexity` | `gocyclo` | managed: `0.6.0`; host: no version enforced |
 | `deps` | `go list` dependency graph | managed: exact locked Go runtime; host: no version enforced |
-| `mutation` | unsupported | Go mutation measurement is not supported; enabling it fails explicitly before tool execution |
+| `mutation` | Gremlins 0.6.0 | experimental, opt-in |
 
 ## Reconciliation baselines
 
@@ -67,7 +67,7 @@ The accepted Go selectors are:
 | `size` | yes | no | no |
 | `complexity` | yes | no | no |
 | `deps` | yes | yes | no |
-| `mutation` | unsupported | unsupported | unsupported |
+| `mutation` | no | no | no |
 
 For `test`, pass a Go package and optional name; the name becomes an exact
 `-run` regular expression. `--name` is test-only, and `--file` cannot be
@@ -104,8 +104,14 @@ without rerunning tests and emits independent test and coverage rows. Ayni adds
 `-json` when needed and replaces any custom `-coverprofile` destination with a
 fresh managed path. An explicit coverage command is an attestation that it runs
 the complete suite and preserves both evidence formats. Missing either evidence
-type fails both rows closed. Go
-mutation is unsupported, including command overrides.
+type fails both rows closed.
+
+Use a standalone module with Go 1.25 or 1.26. Gremlins copies the module to
+a temporary directory. Active Go workspaces and local replacements outside
+the module are rejected because a missing sibling can make a mutant appear
+killed. Ayni uses integration mode and one worker by default. A
+`[go.tooling.mutation]` override must accept Ayni's integration and output
+flags and produce Gremlins JSON.
 
 Size requires a budget entry and complexity requires `fn_cyclomatic`; either
 missing value produces a clear collector error. Coverage thresholds and

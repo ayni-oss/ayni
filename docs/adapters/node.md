@@ -28,7 +28,7 @@ staged input contract. Yarn and Bun remain unsupported.
 | `size` | built-in JavaScript/TypeScript source scan | no external tool |
 | `complexity` | `eslint`; `@typescript-eslint/parser` | managed: exact project versions from the native lockfile; host: no version enforced |
 | `deps` | built-in Node workspace package-manifest graph | no external tool |
-| `mutation` | unavailable | Ayni rejects Node mutation before invoking a tool; no override or managed tool is accepted |
+| `mutation` | StrykerJS 10.2.0 with Vitest | experimental, opt-in |
 
 ## Reconciliation baselines
 
@@ -64,7 +64,7 @@ The accepted Node selectors are:
 | `size` | yes | no | no |
 | `complexity` | yes | no | no |
 | `deps` | yes | yes | no |
-| `mutation` | unavailable | unavailable | unavailable |
+| `mutation` | no | no | no |
 
 Generated commands normalize Vitest file paths relative to the repository.
 Ayni passes the test name as literal text to the Vitest pattern filter. Reported
@@ -73,9 +73,7 @@ double counting of parallel suites.
 
 Package selection remains owned by the resolved npm, pnpm, Yarn, or Bun adapter
 path. `--name` is test-only, and `--file` cannot be combined with `--package`.
-Unsupported or ambiguous selectors are rejected before a tool runs. The Node
-mutation signal itself is unavailable, so `ayni verify mutation --language
-node` is rejected regardless of selectors or command overrides.
+Unsupported or ambiguous selectors are rejected before a tool runs.
 
 Verification commands carry their originating contract and target, for example:
 `ayni verify test --config './.ayni.toml' --language node --root 'apps/web'
@@ -124,10 +122,13 @@ stdout or use the supplied directory.
 
 Ayni appends an absolute
 `--coverage.reportsDirectory=$AYNI_WORK_DIR/coverage` option to coverage commands so
-repository Vitest root configuration cannot redirect the managed summary path. Missing either evidence type fails both rows closed. Node
-mutation is unavailable, including through
-`[node.tooling.mutation]`: Ayni rejects the signal instead of treating command
-success as mutation evidence.
+repository Vitest root configuration cannot redirect the managed summary path. Missing either evidence type fails both rows closed.
+
+Use Node 22 or newer and install `@stryker-mutator/core` and
+`@stryker-mutator/vitest-runner` in the project alongside Vitest. Commit the
+package manifest and native lock. The default runs the project-local Stryker
+API with Vitest. A `[node.tooling.mutation]` override must exit successfully
+and write a fresh Stryker v1 report to `$AYNI_WORK_DIR/mutation.json`.
 
 Size requires a budget entry and complexity requires `fn_cyclomatic`; either
 missing value produces a clear collector error. Coverage thresholds and

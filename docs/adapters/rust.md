@@ -33,7 +33,7 @@ ownership contract is ancestry-based.
 | `size` | built-in Rust source scan | no external tool |
 | `complexity` | `rust-code-analysis-cli`; Cargo metadata | managed: `rust-code-analysis-cli` pinned to `0.0.25` plus exact-toolchain Cargo; host: no version enforced |
 | `deps` | Cargo workspace/dependency graph scan | managed: Cargo from the exact locked Rust toolchain; host: no version enforced |
-| `mutation` | unsupported | Rust mutation measurement is not supported; enabling it fails explicitly before tool execution |
+| `mutation` | cargo-mutants 27.0.0 | experimental, opt-in |
 
 ## Reconciliation baselines
 
@@ -69,7 +69,7 @@ The accepted Rust selectors are:
 | `size` | yes | no | no |
 | `complexity` | yes | yes | no |
 | `deps` | yes | yes | no |
-| `mutation` | unsupported | unsupported | unsupported |
+| `mutation` | no | no | no |
 
 Rust source files do not map reliably to Cargo test targets, so use package and
 test-name filters for `test`. `--name` is test-only, and `--file` cannot be
@@ -107,8 +107,13 @@ dependency edges in `[rust.deps.forbidden]`. Command overrides are optional in
 `command` and may set `args`. With both signals enabled,
 `[rust.tooling].coverage_satisfies_test = true` opts repository `check` into one
 coverage-backed execution that must emit both Cargo test summaries and
-cargo-llvm-cov JSON. Missing either evidence type fails both rows closed. Rust
-mutation is unsupported, including command overrides.
+cargo-llvm-cov JSON. Missing either evidence type fails both rows closed.
+
+Ayni runs `cargo mutants` with one worker in a disposable copy. It requires a
+passing baseline and checks every outcome against the totals and exit status in
+`mutants.out/outcomes.json`. The workspace root uses `--workspace`. A member
+root uses Cargo's member selection. A `[rust.tooling.mutation]` override must
+accept an appended `--output` directory and follow the same report contract.
 
 Size requires at least one budget entry and complexity requires
 `fn_cyclomatic`; either missing value produces a clear collector error. Rust

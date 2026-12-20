@@ -1,6 +1,7 @@
 mod complexity;
 mod coverage;
 mod deps;
+mod mutation;
 mod size;
 mod test;
 mod util;
@@ -25,7 +26,8 @@ impl SignalCollector for NodeCollector {
             SignalKind::Test | SignalKind::Coverage | SignalKind::Complexity => {
                 vec![context.execution.runner.clone()]
             }
-            SignalKind::Size | SignalKind::Deps | SignalKind::Mutation => Vec::new(),
+            SignalKind::Mutation => vec!["node".into()],
+            SignalKind::Size | SignalKind::Deps => Vec::new(),
         }
     }
 
@@ -77,9 +79,7 @@ impl SignalCollector for NodeCollector {
             SignalKind::Size => size::collect(context).map_err(CollectorError::Adapter),
             SignalKind::Complexity => complexity::collect(context),
             SignalKind::Deps => deps::collect(context).map_err(CollectorError::Adapter),
-            SignalKind::Mutation => Err(CollectorError::Adapter(String::from(
-                "mutation is not supported for Node targets",
-            ))),
+            SignalKind::Mutation => mutation::collect(context),
         };
         finish_collection(Language::Node, kind, context, result)
     }
@@ -109,40 +109,6 @@ mod tests {
     #[ignore = "subprocess fixture for configured_timeout_is_failed_row"]
     fn controlled_timeout_child() {
         std::thread::sleep(Duration::from_secs(2));
-    }
-
-    #[test]
-    fn mutation_is_rejected_without_invoking_an_override() {
-        let policy: AyniPolicy = toml::from_str(
-            r#"
-[checks]
-mutation = true
-
-[languages]
-enabled = ["node"]
-
-[node.tooling.mutation]
-command = "this-command-must-not-run"
-"#,
-        )
-        .expect("policy");
-        let cwd = std::env::current_dir().expect("working directory");
-        let context = RunContext {
-            repo_root: cwd.clone(),
-            target_root: cwd.clone(),
-            workdir: cwd.clone(),
-            policy: policy.into(),
-            scope: Scope::default(),
-            execution: ExecutionResolution::direct("node", cwd, "test", 100),
-            cancellation: Default::default(),
-            debug: false,
-        };
-
-        let error = NodeCollector
-            .collect(SignalKind::Mutation, &context)
-            .expect_err("Node mutation must be rejected");
-        assert_eq!(error.language, Language::Node);
-        assert_eq!(error.message, "mutation is not supported for Node targets");
     }
 
     #[test]

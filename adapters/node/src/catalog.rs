@@ -13,13 +13,24 @@ pub static NODE_CATALOG: &[CatalogEntry] = &[
             SignalKind::Size,
             SignalKind::Complexity,
             SignalKind::Deps,
+            SignalKind::Mutation,
         ],
         opt_in: false,
     },
     CatalogEntry {
         name: "vitest",
-        for_signals: &[SignalKind::Test, SignalKind::Coverage],
+        for_signals: &[SignalKind::Test, SignalKind::Coverage, SignalKind::Mutation],
         opt_in: false,
+    },
+    CatalogEntry {
+        name: "@stryker-mutator/core",
+        for_signals: &[SignalKind::Mutation],
+        opt_in: true,
+    },
+    CatalogEntry {
+        name: "@stryker-mutator/vitest-runner",
+        for_signals: &[SignalKind::Mutation],
+        opt_in: true,
     },
     CatalogEntry {
         name: "@vitest/coverage-v8",
@@ -54,11 +65,20 @@ mod tests {
     }
 
     #[test]
-    fn does_not_advertise_mutation_tools() {
-        assert!(
-            NODE_CATALOG
-                .iter()
-                .all(|entry| !entry.for_signals.contains(&SignalKind::Mutation))
+    fn mutation_adds_stryker_only_for_opted_in_projects() {
+        let tools = NODE_CATALOG
+            .iter()
+            .filter(|entry| entry.for_signals.contains(&SignalKind::Mutation))
+            .map(|entry| (entry.name, entry.opt_in))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            tools,
+            [
+                ("node", false),
+                ("vitest", false),
+                ("@stryker-mutator/core", true),
+                ("@stryker-mutator/vitest-runner", true)
+            ]
         );
     }
 }
