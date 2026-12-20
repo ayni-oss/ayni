@@ -19,6 +19,13 @@ impl ImpactCapability for NodeImpactCapability {
     fn analyze(&self, request: &ImpactRequest) -> Result<ImpactContribution, AdapterError> {
         let topology_root = node_topology_root(request)
             .map_err(|error| AdapterError::new(Language::Node, error))?;
+        if pnpm_workspace_uncertain(request, &topology_root) {
+            return Ok(broad_contribution(
+                request,
+                ImpactUncertaintyKind::MissingTopology,
+                "pnpm workspace membership cannot be resolved from package.json".into(),
+            ));
+        }
         let (packages, nonmember_dirs) = packages(&topology_root, request.repo_root())
             .map_err(|error| AdapterError::new(Language::Node, error))?;
         let affected = match affected_packages(request, &packages, &nonmember_dirs, &topology_root)
@@ -34,6 +41,26 @@ impl ImpactCapability for NodeImpactCapability {
         add_file_checks(request, &mut result);
         Ok(result)
     }
+}
+
+fn pnpm_workspace_uncertain(request: &ImpactRequest, topology_root: &std::path::Path) -> bool {
+    let boundary =
+        ayni_adapters_common::impact::governing_workspace(request, &["pnpm-workspace.yaml"]);
+    let outside =
+        boundary != request.configured_root && request.repo_root().join(boundary) != topology_root;
+    request.changes.iter().flat_map(change_paths).any(|path| {
+        let marker = std::path::Path::new(path);
+        if marker.ends_with("pnpm-workspace.yaml")
+            && let Some(parent) = marker.parent()
+        {
+            return request
+                .configured_root_path()
+                .starts_with(request.repo_root().join(parent));
+        }
+        outside
+            && contains_path(boundary, path)
+            && (is_source(path) || is_manifest(path) || is_configuration_input(path))
+    })
 }
 
 enum PackageImpact {
@@ -59,28 +86,24 @@ fn affected_packages(
 ) -> PackageImpact {
     let topology_prefix = repository_relative_dir(request.repo_root(), topology_root);
     let mut affected = BTreeSet::new();
-    let mut relevant_source = false;
     for change in &request.changes {
         for path in change_paths(change) {
-            if let Some(local) = path_in_target(path, &topology_prefix) {
-                if is_manifest(&local) {
-                    return PackageImpact::Broad(
-                        ImpactUncertaintyKind::TopologyChanged,
-                        format!("{path} changed npm workspace topology"),
-                    );
-                }
-                if is_configuration_input(&local) {
-                    return PackageImpact::Broad(
-                        ImpactUncertaintyKind::ConfigurationChanged,
-                        format!("{path} is a configuration-sensitive Node input"),
-                    );
-                }
-            }
-            let Some(local) = path_in_target(path, &request.configured_root) else {
+            let Some(local) = path_in_target(path, &topology_prefix) else {
                 continue;
             };
+            if is_manifest(&local) {
+                return PackageImpact::Broad(
+                    ImpactUncertaintyKind::TopologyChanged,
+                    format!("{path} changed npm workspace topology"),
+                );
+            }
+            if is_configuration_input(&local) {
+                return PackageImpact::Broad(
+                    ImpactUncertaintyKind::ConfigurationChanged,
+                    format!("{path} is a configuration-sensitive Node input"),
+                );
+            }
             if is_source(&local) {
-                relevant_source = true;
                 if nonmember_dirs.iter().any(|dir| contains_path(dir, path)) {
                     return PackageImpact::Broad(
                         ImpactUncertaintyKind::UnknownPathOwnership,
@@ -100,7 +123,7 @@ fn affected_packages(
             }
         }
     }
-    if relevant_source {
+    if !affected.is_empty() {
         PackageImpact::Affected(affected)
     } else {
         PackageImpact::Irrelevant
@@ -113,10 +136,30 @@ fn add_package_checks(
     affected: &BTreeSet<String>,
     result: &mut ImpactContribution,
 ) {
+    // Resolve ownership across the workspace first. A configured consumer
+    // must be checked when a sibling dependency changes. Do not schedule
+    // unrelated siblings merely because they share the same workspace.
+    let directly_changed = affected
+        .iter()
+        .any(|name| contains_path(&request.configured_root, &packages[name].dir));
     for package in reverse_closure(packages, affected) {
+        if !directly_changed && packages[&package].dir != request.configured_root {
+            continue;
+        }
         for signal in &request.enabled_signals {
             let reason = package_reason(&package, affected.contains(&package));
             match signal {
+                // A workspace controller or standalone project cannot select
+                // itself with the package manager's workspace-member filter.
+                SignalKind::Test if !packages[&package].workspace_member => {
+                    result.selected_checks.push(SelectedCheck::root(
+                        Language::Node,
+                        request.configured_root.clone(),
+                        *signal,
+                        reason,
+                        ImpactConfidence::High,
+                    ));
+                }
                 SignalKind::Test | SignalKind::Deps => result.selected_checks.push(package_check(
                     request,
                     package.clone(),
@@ -138,6 +181,13 @@ fn add_package_checks(
 fn add_file_checks(request: &ImpactRequest, result: &mut ImpactContribution) {
     let mut broad = false;
     for change in &request.changes {
+        if change.kind == ChangeKind::Renamed
+            && let Some(previous) = change.previous_path.as_deref()
+            && let Some(old) = path_in_target(previous, &request.configured_root)
+            && is_source(&old)
+        {
+            broad = true;
+        }
         let Some(local) = path_in_target(&change.path, &request.configured_root) else {
             continue;
         };
@@ -193,6 +243,7 @@ fn broaden_file_checks(request: &ImpactRequest, result: &mut ImpactContribution)
 }
 
 struct Package {
+    workspace_member: bool,
     dir: String,
     deps: BTreeSet<String>,
 }
@@ -264,7 +315,9 @@ fn packages(
         match classify_manifest(entry.path(), topology_root, repo_root, &workspace_patterns)? {
             ManifestClassification::Nonmember(dir) => nonmember_dirs.push(dir),
             ManifestClassification::Member(name, package) => {
-                output.insert(name, package);
+                if output.insert(name.clone(), package).is_some() {
+                    return Err(format!("ambiguous duplicate workspace package {name}"));
+                }
             }
         }
     }
@@ -311,6 +364,7 @@ fn classify_manifest(
     Ok(ManifestClassification::Member(
         name,
         Package {
+            workspace_member: topology_dir != ".",
             dir: repository_dir,
             deps,
         },
@@ -548,6 +602,15 @@ mod tests {
             .collect::<BTreeSet<_>>();
         assert_eq!(selected, BTreeSet::from(["app", "base", "middle"]));
         assert!(contribution.uncertainties.is_empty());
+        let mut consumer = request;
+        consumer.configured_root = "packages/app".into();
+        let scoped = NodeImpactCapability.analyze(&consumer).unwrap();
+        assert_eq!(scoped.selected_checks.len(), 1);
+        assert_eq!(scoped.selected_checks[0].package.as_deref(), Some("app"));
+        assert_eq!(
+            scoped.selected_checks[0].configured_root,
+            consumer.configured_root
+        );
     }
 
     #[test]
@@ -583,6 +646,48 @@ mod tests {
         assert_eq!(
             contribution.uncertainties[0].kind,
             ImpactUncertaintyKind::UnknownPathOwnership
+        );
+    }
+
+    #[test]
+    fn standalone_nested_tests_avoid_workspace_selection_and_pnpm_siblings_are_conservative() {
+        let repo = tempdir().unwrap();
+        let root = repo.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("ws/app")).unwrap();
+        std::fs::write(root.join("ws/app/package.json"), r#"{"name":"app"}"#).unwrap();
+        let mut request = ImpactRequest::new(
+            root.clone(),
+            Language::Node,
+            "ws/app".into(),
+            vec![ChangedPath {
+                kind: ChangeKind::Modified,
+                path: "ws/app/src/index.ts".into(),
+                previous_path: None,
+            }],
+            [SignalKind::Test],
+        )
+        .unwrap();
+        let plan = NodeImpactCapability.analyze(&request).unwrap();
+        assert_eq!(plan.selected_checks.len(), 1);
+        assert!(plan.selected_checks[0].package.is_none());
+        request.changes[0].path = "ws/lib/src/index.ts".into();
+        assert!(
+            NodeImpactCapability
+                .analyze(&request)
+                .unwrap()
+                .selected_checks
+                .is_empty()
+        );
+        std::fs::write(
+            root.join("ws/pnpm-workspace.yaml"),
+            "packages: ['app','lib']",
+        )
+        .unwrap();
+        let plan = NodeImpactCapability.analyze(&request).unwrap();
+        assert_eq!(plan.selected_checks.len(), 1);
+        assert_eq!(
+            plan.uncertainties[0].kind,
+            ImpactUncertaintyKind::MissingTopology
         );
     }
 

@@ -154,6 +154,24 @@ impl LanguageAdapter for PythonAdapter {
         scope: &Scope,
         offender: OffenderIdentity<'_>,
     ) -> VerificationTarget {
+        if let OffenderIdentity::Test(failure) = offender
+            && let Some((file, name)) = failure
+                .test_name
+                .as_deref()
+                .and_then(|id| id.split_once("::"))
+        {
+            // A pytest crash may point into the code under test. Only the
+            // node ID identifies the file and nested test that pytest can run.
+            let file = ayni_adapters_common::paths::test_file_selector(scope, file);
+            return VerificationTarget {
+                name: file
+                    .as_ref()
+                    .filter(|_| !name.is_empty())
+                    .map(|_| name.to_string()),
+                file,
+                package: None,
+            };
+        }
         target_for_finding(
             kind,
             self.verification_selector_support(kind),

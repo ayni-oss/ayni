@@ -3,15 +3,13 @@ use super::util::{
     prepare_report_path, run_command_for_context_structured,
 };
 use ayni_adapters_common::collector::{CollectorError, CollectorResult};
-use ayni_adapters_common::xml;
+use ayni_adapters_common::xml::{Attributes, XmlDocument, decode_xml};
 use ayni_core::{
     Budget, Language, Level, MutationBudget, MutationOffender, MutationResult, Offenders,
     RunContext, SignalKind, SignalResult, SignalRow,
 };
-use regex::Regex;
 use std::fs;
 use std::path::Path;
-use std::sync::LazyLock;
 
 pub fn collect(context: &RunContext) -> CollectorResult {
     if !context.policy.checks.mutation {
@@ -35,8 +33,10 @@ pub fn collect(context: &RunContext) -> CollectorResult {
         });
     }
 
-    let (program, args) =
-        command_for_override_or_default(context, SignalKind::Mutation, "mutmut", &["run"]);
+    let isolated = super::work::mutation_context(context).map_err(CollectorError::Adapter)?;
+    let context = &isolated;
+    let (program, args) = run_command(context);
+    let junit_args = report_args(&args).map_err(CollectorError::Adapter)?;
     let run_output = run_command_for_context_structured(context, &program, &args)?;
     if !run_output.status.success() {
         return Ok(error_row(
@@ -54,19 +54,15 @@ pub fn collect(context: &RunContext) -> CollectorResult {
 
     let junit_path =
         prepare_report_path(context, "mutmut-junit.xml").map_err(CollectorError::Adapter)?;
-    let (junit_program, mut junit_args) =
-        command_for_override_or_default(context, SignalKind::Mutation, "mutmut", &["junitxml"]);
-    junit_args.push(String::from("--suspicious-policy=failure"));
-    junit_args.push(String::from("--untested-policy=failure"));
-    let junit_output = run_command_for_context_structured(context, &junit_program, &junit_args)?;
+    let junit_output = run_command_for_context_structured(context, &program, &junit_args)?;
     if !junit_output.status.success() {
         return Ok(error_row(
             context,
-            format_command(&junit_program, &junit_args),
+            format_command(&program, &junit_args),
             command_failure_from_output(
                 context,
                 SignalKind::Mutation,
-                &junit_program,
+                &program,
                 &junit_args,
                 &junit_output,
             ),
@@ -76,34 +72,56 @@ pub fn collect(context: &RunContext) -> CollectorResult {
         CollectorError::Adapter(format!("failed to write {}: {error}", junit_path.display()))
     })?;
     let report = parse_junit_report(&junit_path).map_err(CollectorError::Adapter)?;
-    if report.tests == 0 {
+    if report.tests == 0 || report.skipped > 0 {
         return Ok(error_row(
             context,
             String::from("mutmut"),
             ayni_adapters_common::failure::setup_failure(
                 context,
-                format_command(&junit_program, &junit_args),
-                "mutmut evaluated zero mutants",
+                format_command(&program, &junit_args),
+                if report.tests == 0 {
+                    "mutmut evaluated zero mutants"
+                } else {
+                    "mutmut skipped mutants and did not provide a complete score"
+                },
             ),
         ));
     }
-    let survived = report.failures + report.errors;
-    let killed = report
-        .tests
-        .saturating_sub(survived)
-        .saturating_sub(report.skipped);
+    Ok(scored_row(context, report))
+}
+
+fn run_command(context: &RunContext) -> (String, Vec<String>) {
+    // mutmut 2.x normally returns a bit mask for survivors, timeouts and
+    // suspicious mutants. CI mode reserves a nonzero exit for fatal errors,
+    // leaving the JUnit report authoritative for completed runs.
+    let defaults: &[&str] = if context
+        .policy
+        .tool_override_for(Language::Python, SignalKind::Mutation)
+        .is_some()
+    {
+        &["run"]
+    } else {
+        &["run", "--CI"]
+    };
+    command_for_override_or_default(context, SignalKind::Mutation, "mutmut", defaults)
+}
+
+fn scored_row(context: &RunContext, report: JunitReport) -> SignalRow {
+    // Each timed-out mutant is also included in JUnit's error count.
+    let survived = report.failures + (report.errors - report.timeout);
+    let killed = report.tests - survived - report.timeout;
     let score = Some((killed as f64 / report.tests as f64) * 100.0);
 
-    Ok(SignalRow {
+    SignalRow {
         kind: SignalKind::Mutation,
         language: Language::Python,
         scope: context.scope.clone(),
-        pass: survived == 0,
+        pass: survived == 0 && report.timeout == 0,
         result: SignalResult::Mutation(MutationResult {
             engine: String::from("mutmut"),
             killed,
             survived,
-            timeout: 0,
+            timeout: report.timeout,
             score,
             failure: None,
         }),
@@ -111,7 +129,31 @@ pub fn collect(context: &RunContext) -> CollectorResult {
             enabled: Some(true),
         }),
         offenders: Offenders::Mutation(report.offenders),
-    })
+    }
+}
+
+/// Preserve the runner prefix (for example `uv run mutmut`) while
+/// replacing the run subcommand and its flags with the report operation.
+fn report_args(args: &[String]) -> Result<Vec<String>, String> {
+    let start = args
+        .iter()
+        .position(|arg| arg == "mutmut")
+        .map_or(0, |index| index + 1);
+    let run = args
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find_map(|(index, arg)| (arg == "run").then_some(index))
+        .ok_or_else(|| {
+            "Python mutation overrides must invoke the mutmut run subcommand".to_string()
+        })?;
+    let mut report = args[..run].to_vec();
+    report.extend([
+        "junitxml".into(),
+        "--suspicious-policy=failure".into(),
+        "--untested-policy=failure".into(),
+    ]);
+    Ok(report)
 }
 
 fn error_row(
@@ -144,6 +186,7 @@ struct JunitReport {
     tests: u64,
     failures: u64,
     errors: u64,
+    timeout: u64,
     skipped: u64,
     offenders: Vec<MutationOffender>,
 }
@@ -155,93 +198,187 @@ fn parse_junit_report(path: &Path) -> Result<JunitReport, String> {
 }
 
 fn parse_junit_xml(content: &str) -> Result<JunitReport, String> {
-    static TESTSUITE_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"<testsuite\b([^>]*?)/?>"#).expect("valid testsuite regex"));
-    static TESTCASE_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?s)<testcase\b([^>]*)>(.*?)</testcase>"#).expect("valid testcase regex")
-    });
-    static FAILURE_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?s)<(failure|error)\b([^>]*)>(.*?)</(failure|error)>"#)
-            .expect("valid failure regex")
-    });
-    static SKIPPED_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"<skipped\b"#).expect("valid skipped regex"));
-
+    let document = XmlDocument::parse(content)?;
     let mut report = JunitReport::default();
-    let mut saw_testsuite = false;
-    for caps in TESTSUITE_RE.captures_iter(content) {
-        saw_testsuite = true;
-        if let Some(attrs) = caps.get(1).map(|value| value.as_str()) {
-            let attrs = xml::Attributes::parse(attrs)?;
-            report.tests += attrs.u64("tests").unwrap_or(0);
-            report.failures += attrs.u64("failures").unwrap_or(0);
-            report.errors += attrs.u64("errors").unwrap_or(0);
-            report.skipped += attrs.u64("skipped").unwrap_or(0);
+    match document.elements[0].name.as_str() {
+        "testsuites" => {
+            for (index, suite) in document.children(0) {
+                if suite.name != "testsuite" {
+                    return Err(format!("unexpected JUnit element {}", suite.name));
+                }
+                read_suite(&mut report, &document, index, content)?;
+            }
+            validate_counts(&document.elements[0].attrs, &report)?;
         }
-    }
-
-    for caps in TESTCASE_RE.captures_iter(content) {
-        let attrs = xml::Attributes::parse(caps.get(1).map(|value| value.as_str()).unwrap_or(""))?;
-        let body = caps.get(2).map(|value| value.as_str()).unwrap_or("");
-        report
-            .offenders
-            .extend(testcase_offenders(&attrs, body, &FAILURE_RE));
-        if !saw_testsuite && SKIPPED_RE.is_match(body) {
-            report.skipped += 1;
-        }
-    }
-
-    if report.tests == 0 {
-        report.tests = TESTCASE_RE.captures_iter(content).count() as u64;
-    }
-    if report.failures + report.errors == 0 && !report.offenders.is_empty() {
-        report.failures = report.offenders.len() as u64;
+        "testsuite" => read_suite(&mut report, &document, 0, content)?,
+        "testcase" => read_case(&mut report, &document, 0, content)?,
+        _ => return Err("unrecognized mutmut JUnit document".into()),
     }
     Ok(report)
 }
 
-fn testcase_offenders(
-    attrs: &xml::Attributes,
-    body: &str,
-    failure_re: &Regex,
-) -> Vec<MutationOffender> {
-    let mut offenders = Vec::new();
-    let name = attrs
-        .string("name")
-        .unwrap_or_else(|| String::from("mutant"));
-    for failure in failure_re.captures_iter(body) {
-        let kind = failure
-            .get(1)
-            .map(|value| value.as_str())
-            .unwrap_or("failure");
-        let message = failure
-            .get(3)
-            .map(|value| xml::decode_xml(value.as_str().trim()))
-            .filter(|value| !value.is_empty())
-            .or_else(|| {
-                xml::attr_string(
-                    failure.get(2).map(|value| value.as_str()).unwrap_or(""),
-                    "message",
-                )
+fn read_suite(
+    report: &mut JunitReport,
+    doc: &XmlDocument,
+    index: usize,
+    content: &str,
+) -> Result<(), String> {
+    let mut suite = JunitReport::default();
+    for (child, element) in doc.children(index) {
+        match element.name.as_str() {
+            "testcase" => read_case(&mut suite, doc, child, content)?,
+            "properties" | "system-out" | "system-err" => (),
+            _ => return Err(format!("unexpected mutmut suite element {}", element.name)),
+        }
+    }
+    validate_counts(&doc.elements[index].attrs, &suite)?;
+    report.tests += suite.tests;
+    report.failures += suite.failures;
+    report.errors += suite.errors;
+    report.timeout += suite.timeout;
+    report.skipped += suite.skipped;
+    report.offenders.extend(suite.offenders);
+    Ok(())
+}
+
+fn validate_counts(attrs: &Attributes, report: &JunitReport) -> Result<(), String> {
+    for (name, actual) in [
+        ("tests", report.tests),
+        ("failures", report.failures),
+        ("errors", report.errors),
+        ("skipped", report.skipped),
+    ] {
+        if attrs.get(name).is_some() && attrs.u64(name) != Some(actual) {
+            return Err(format!(
+                "mutmut JUnit {name} did not match testcase evidence"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn read_case(
+    report: &mut JunitReport,
+    doc: &XmlDocument,
+    index: usize,
+    content: &str,
+) -> Result<(), String> {
+    let attrs = &doc.elements[index].attrs;
+    let mut outcome_seen = false;
+    report.tests += 1;
+    for (_, child) in doc.children(index) {
+        let kind = child.name.as_str();
+        match kind {
+            "system-out" | "system-err" | "properties" => continue,
+            _ if outcome_seen => return Err("multiple outcomes for one mutant".into()),
+            "skipped" => {
+                report.skipped += 1;
+                outcome_seen = true;
+                continue;
+            }
+            "failure" => report.failures += 1,
+            "error" => report.errors += 1,
+            _ => return Err(format!("unexpected mutmut testcase element {kind}")),
+        }
+        outcome_seen = true;
+        let kind = if kind == "error" && child.attrs.get("type") == Some("timeout") {
+            report.timeout += 1;
+            "timeout"
+        } else {
+            kind
+        };
+        let text = doc.text(content, child);
+        let message = if text.is_empty() {
+            child.attrs.string("message").unwrap_or_else(|| {
+                format!("mutmut {kind}: {}", attrs.get("name").unwrap_or("mutant"))
             })
-            .unwrap_or_else(|| format!("mutmut {kind}: {name}"));
-        offenders.push(MutationOffender {
+        } else {
+            decode_xml(&text)
+        };
+        report.offenders.push(MutationOffender {
             file: attrs
                 .string("file")
                 .or_else(|| attrs.string("classname"))
                 .filter(|value| value.ends_with(".py")),
             line: attrs.u64("line"),
-            mutation_kind: kind.to_string(),
+            mutation_kind: kind.into(),
             message,
             level: Level::Fail,
         });
     }
-    offenders
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_junit_xml;
+    use super::{parse_junit_xml, run_command, scored_row};
+    use ayni_core::{AyniPolicy, ExecutionResolution, RunContext, SignalResult};
+
+    fn context(policy: &str) -> RunContext {
+        let policy: AyniPolicy = toml::from_str(policy).unwrap();
+        RunContext {
+            repo_root: ".".into(),
+            target_root: ".".into(),
+            workdir: ".".into(),
+            policy: policy.into(),
+            scope: Default::default(),
+            execution: ExecutionResolution::direct("uv", ".".into(), "fixture", 100),
+            cancellation: Default::default(),
+            debug: false,
+        }
+    }
+
+    #[test]
+    fn only_native_mutmut_invocations_request_ci_exit_status() {
+        let (program, args) = run_command(&context(""));
+        assert_eq!(program, "uv");
+        assert_eq!(args, ["run", "mutmut", "run", "--CI"]);
+        let override_cmd = "[python.tooling.mutation]\ncommand = './wrapper'";
+        let (program, args) = run_command(&context(override_cmd));
+        assert_eq!(program, "./wrapper");
+        assert_eq!(args, ["run"]);
+        let (_, args) = run_command(&context(&format!(
+            "{override_cmd}\nargs = ['run', '--no-progress']"
+        )));
+        assert_eq!(args, ["run", "--no-progress"]);
+    }
+
+    #[test]
+    fn timeout_errors_are_separate_from_survivors_and_fail_the_quality_gate() {
+        for (extra, survived, score) in [
+            ("<testcase/>", 0, 50.0),
+            (
+                "<testcase><failure message='bad_survived'>diff</failure></testcase>",
+                1,
+                0.0,
+            ),
+        ] {
+            let xml = format!(
+                r#"<testsuites tests="2" errors="1" failures="{survived}">
+                <testsuite tests="2" errors="1" failures="{survived}">
+                    <testcase file="src/counter.py" line="2">
+                        <error type="timeout" message="bad_timeout">diff</error>
+                    </testcase>
+                    {extra}
+                </testsuite>
+            </testsuites>"#
+            );
+            let report = parse_junit_xml(&xml).unwrap();
+            assert_eq!(report.offenders[0].mutation_kind, "timeout");
+            let row = scored_row(&context(""), report);
+            assert!(!row.pass);
+            row.validate_payloads().unwrap();
+            let SignalResult::Mutation(result) = row.result else {
+                panic!("expected mutation row")
+            };
+            assert!(result.failure.is_none());
+            assert_eq!(
+                (result.killed, result.survived, result.timeout),
+                (1 - survived, survived, 1)
+            );
+            assert_eq!(result.score, Some(score));
+        }
+    }
 
     #[test]
     fn parses_real_mutmut_2_5_1_report() {
@@ -255,12 +392,34 @@ mod tests {
     }
 
     #[test]
-    fn accepts_self_closing_suite_summary() {
-        let report =
-            parse_junit_xml("<testsuite tests='1' failures='0' errors='0' skipped='1'/>").unwrap();
-        assert_eq!(report.tests, 1);
-        assert_eq!(report.skipped, 1);
-        assert!(report.offenders.is_empty());
+    fn rejects_missing_or_inconsistent_mutant_evidence() {
+        for report in [
+            "<testsuite tests='1' failures='0' errors='0' skipped='1'/>",
+            "<testsuite tests='1'><testcase/></testsuite>truncated",
+            "<testsuite tests='1'><testcase/>",
+            "<testsuite failures='1'><testcase/></testsuite>",
+            "<testsuite tests='1'><testcase><skipped/><error/></testcase></testsuite>",
+            "<testsuites tests='5'><testsuite><testcase/></testsuite></testsuites>",
+        ] {
+            assert!(parse_junit_xml(report).is_err(), "{report}");
+        }
+    }
+
+    #[test]
+    fn report_invocation_preserves_the_override_runner_and_drops_run_options() {
+        let args = ["run", "mutmut", "run", "--paths-to-mutate", "src"].map(String::from);
+        assert_eq!(
+            super::report_args(&args).unwrap(),
+            [
+                "run",
+                "mutmut",
+                "junitxml",
+                "--suspicious-policy=failure",
+                "--untested-policy=failure"
+            ]
+        );
+        assert!(super::report_args(&["mutate".into()]).is_err());
+        assert!(super::report_args(&["run".into(), "mutmut".into()]).is_err());
     }
 
     #[test]

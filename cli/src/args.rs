@@ -31,6 +31,8 @@ impl Cli {
 enum Commands {
     #[command(hide = true, name = "__validate-seeds")]
     ValidateSeeds,
+    #[command(hide = true, name = "__verify-runtime")]
+    VerifyRuntime,
     #[command(hide = true, name = "__exec")]
     PreparedExec {
         #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
@@ -38,6 +40,21 @@ enum Commands {
     },
     /// Preview or write a minimal policy from adapter-owned project discovery.
     Init(InitOptions),
+    /// Show repository-local storage, including active and reclaimable quality work.
+    Storage(StorageOptions),
+    /// Preview or remove inactive Ayni quality work, including runs saved with --keep-work.
+    Prune {
+        #[command(flatten)]
+        options: StorageOptions,
+        /// Remove the listed candidates. Without this flag the command is read-only.
+        #[arg(long)]
+        apply: bool,
+    },
+    /// Configure repository quality checks for continuous integration.
+    Ci {
+        #[command(subcommand)]
+        command: CiCommands,
+    },
     /// Inspect and manage the repository code environment.
     Env {
         #[command(subcommand)]
@@ -80,11 +97,33 @@ enum Commands {
 }
 
 impl Commands {
+    fn setup_operation(self) -> Operation {
+        match self {
+            Self::Init(options) => Operation::Init(options.into_operation()),
+
+            Self::Ci {
+                command: CiCommands::Setup(options),
+            } => Operation::CiSetup(options.into_operation()),
+            Self::Storage(options) => {
+                options.into_operation(crate::application::StorageAction::Inspect)
+            }
+            Self::Prune { options, apply } => options.into_operation(if apply {
+                crate::application::StorageAction::Apply
+            } else {
+                crate::application::StorageAction::Preview
+            }),
+            _ => unreachable!("expected setup command"),
+        }
+    }
+
     fn into_operation(self) -> Operation {
         match self {
             Self::ValidateSeeds => Operation::ValidateSeeds,
+            Self::VerifyRuntime => Operation::VerifyRuntime,
             Self::PreparedExec { command } => Operation::PreparedExec(command),
-            Self::Init(options) => Operation::Init(options.into_operation()),
+            command @ (Self::Storage(_) | Self::Prune { .. } | Self::Init(_) | Self::Ci { .. }) => {
+                command.setup_operation()
+            }
             Self::Env { command } => command.into_operation(),
             Self::Tools {
                 command: ToolsCommands::Reconcile(options),
@@ -103,6 +142,63 @@ impl Commands {
             } => Operation::AgentsSync(options.into()),
             Self::Results { command } => command.into_operation(),
             Self::GenerateDocs => Operation::GenerateDocs,
+        }
+    }
+}
+
+#[derive(Subcommand, Debug)]
+enum CiCommands {
+    /// Prepare a local policy, managed lock and reviewable CI configuration.
+    Setup(CiSetupOptions),
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ProviderArg {
+    Github,
+    Gitlab,
+    Both,
+}
+
+#[derive(Args, Debug)]
+struct CiSetupOptions {
+    /// Repository to configure.
+    #[arg(long, default_value = ".")]
+    repo_root: PathBuf,
+    /// Generate GitHub Actions, GitLab CI, or both.
+    #[arg(long, value_enum)]
+    provider: ProviderArg,
+    /// Preview local files without resolving versions or writing (default).
+    #[arg(long, conflicts_with_all = ["write", "check"])]
+    dry_run: bool,
+    /// Create missing policy and lock files and update owned CI files.
+    #[arg(long, conflicts_with = "check")]
+    write: bool,
+    /// Exit nonzero for missing, stale or edited configuration without writing.
+    #[arg(long)]
+    check: bool,
+    /// Run in a digest-pinned repository image instead of building with Docker.
+    #[arg(long, value_name = "REFERENCE@sha256:DIGEST")]
+    image: Option<String>,
+}
+
+impl CiSetupOptions {
+    fn into_operation(self) -> crate::application::CiSetupOperation {
+        use crate::application::{CiProvider, CiSetupOperation, SetupMode};
+        CiSetupOperation {
+            repo_root: self.repo_root,
+            provider: match self.provider {
+                ProviderArg::Github => CiProvider::Github,
+                ProviderArg::Gitlab => CiProvider::Gitlab,
+                ProviderArg::Both => CiProvider::Both,
+            },
+            mode: if self.write {
+                SetupMode::Write
+            } else if self.check {
+                SetupMode::Check
+            } else {
+                SetupMode::Preview
+            },
+            image: self.image,
         }
     }
 }
@@ -130,6 +226,9 @@ impl EnvCommands {
         match self {
             Self::Show(options) => Operation::EnvShow(options.into_operation()),
             Self::Doctor(options) => Operation::EnvDoctor(options.into()),
+            Self::Lock(options) if options.check => Operation::EnvLockCheck(RepositoryOperation {
+                repo_root: options.repo_root,
+            }),
             Self::Lock(options) => Operation::EnvLock(options.into_operation()),
             Self::Build(options) => Operation::EnvBuild(crate::application::EnvBuildOperation {
                 repo_root: options.repo_root,
@@ -229,6 +328,7 @@ impl VerifyCommands {
             name,
             output: options.output.into(),
             debug: options.debug,
+            keep_work: options.keep_work,
         })
     }
 }
@@ -335,6 +435,9 @@ impl EnvShowOptions {
 
 #[derive(Args, Debug)]
 struct EnvLockOptions {
+    /// Validate recorded inputs and freshly discovered requirements offline without writing.
+    #[arg(long, conflicts_with_all = ["base", "config"])]
+    check: bool,
     /// Policy configuration file, resolved under the repository root.
     #[arg(long, default_value = DEFAULT_CONFIG)]
     config: PathBuf,
@@ -396,6 +499,26 @@ impl EnvLockOptions {
             config: self.config,
             repo_root: self.repo_root,
             base: self.base,
+        }
+    }
+}
+
+#[derive(Args, Debug)]
+struct StorageOptions {
+    /// Repository to inspect. No configuration, lock or container engine is required.
+    #[arg(long, default_value = ".")]
+    repo_root: PathBuf,
+    /// Render a human-readable report or one JSON document.
+    #[arg(long, value_enum, default_value_t)]
+    output: DataOutputArg,
+}
+
+impl StorageOptions {
+    fn into_operation(self, action: crate::application::StorageAction) -> Operation {
+        Operation::Storage {
+            repo_root: self.repo_root,
+            output: self.output.into(),
+            action,
         }
     }
 }
@@ -483,6 +606,9 @@ struct CheckOptions {
     /// Print raw command diagnostics.
     #[arg(long)]
     debug: bool,
+    /// Keep this run’s raw work for debugging until an explicit ayni prune --apply.
+    #[arg(long)]
+    keep_work: bool,
 }
 
 impl CheckOptions {
@@ -491,6 +617,7 @@ impl CheckOptions {
             config: self.config,
             output: self.output.into(),
             debug: self.debug,
+            keep_work: self.keep_work,
         }
     }
 }
@@ -516,6 +643,9 @@ struct VerifyCommonOptions {
     /// Print raw command diagnostics.
     #[arg(long)]
     debug: bool,
+    /// Keep this run’s raw work for debugging until an explicit ayni prune --apply.
+    #[arg(long)]
+    keep_work: bool,
 }
 
 #[derive(Args, Debug)]
@@ -554,6 +684,7 @@ impl ImpactShowOptions {
             base: self.base,
             output: self.output.into(),
             debug: false,
+            keep_work: false,
         }
     }
 }
@@ -565,12 +696,16 @@ struct ImpactRunOptions {
     /// Print raw command diagnostics.
     #[arg(long)]
     debug: bool,
+    /// Keep this run’s raw work for debugging until an explicit ayni prune --apply.
+    #[arg(long)]
+    keep_work: bool,
 }
 
 impl ImpactRunOptions {
     fn into_operation(self) -> ImpactOperation {
         let mut operation = self.common.into_operation();
         operation.debug = self.debug;
+        operation.keep_work = self.keep_work;
         operation
     }
 }
@@ -685,8 +820,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "init", "env", "tools", "contract", "verify", "impact", "check", "agents",
-                "results"
+                "init", "storage", "prune", "ci", "env", "tools", "contract", "verify", "impact",
+                "check", "agents", "results"
             ]
         );
     }
@@ -695,6 +830,9 @@ mod tests {
     fn every_public_command_maps_to_one_typed_operation() {
         let cases = [
             (vec!["ayni", "init", "--dry-run"], "Init"),
+            (vec!["ayni", "storage"], "Storage"),
+            (vec!["ayni", "prune"], "Storage"),
+            (vec!["ayni", "ci", "setup", "--provider", "both"], "CiSetup"),
             (vec!["ayni", "env", "show"], "EnvShow"),
             (vec!["ayni", "env", "doctor"], "EnvDoctor"),
             (vec!["ayni", "env", "lock"], "EnvLock"),

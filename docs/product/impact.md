@@ -98,3 +98,10 @@ Human output emphasizes selected scopes, reasons, broadening, and the final-gate
 reminder. `--output json` emits one deterministic document on stdout; progress
 and diagnostics use stderr. Markdown output is suitable for summaries while
 retaining the same prominent non-completion marker.
+
+When a root opts into `coverage_satisfies_test`, adjacent whole-root test
+and coverage requests for that root share one run if the adapter supports
+combined evidence. Both results are validated. A filtered test selection
+still executes separately. For repository checks, `ayni check --debug`
+includes collector and phase timings plus a count of processes started by
+the shared adapter runner. That count excludes the tools' own children.

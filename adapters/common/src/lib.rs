@@ -14,6 +14,7 @@ pub mod exec;
 pub mod failure;
 pub mod finding;
 pub mod impact;
+pub mod mutation;
 pub mod paths;
 pub mod reports;
 pub mod repository;

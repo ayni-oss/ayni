@@ -1,18 +1,29 @@
 name: PR Validation
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.ayni.lock'
+      - '.github/docker/**'
+      - '.github/actions/managed-check/**'
+      - '.github/workflows/pr-validation.yml'
+      - 'scripts/ci/build-*.sh'
+      - 'environment/src/**'
+  workflow_dispatch:
   pull_request:
     types: [opened, edited, reopened, synchronize]
 
 concurrency:
   # One active validation run per PR; independent jobs start together.
-  group: pr-validation-${{ github.event.pull_request.number }}
+  group: pr-validation-${{ github.event.pull_request.number || github.ref }}-${{ github.event.action == 'edited' && !github.event.changes.base && !github.event.changes.title && 'description' || 'checks' }}
   cancel-in-progress: true
 
 permissions: {}
 
 jobs:
   metadata:
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base || github.event.changes.title)
     name: PR metadata
     runs-on: ubuntu-24.04
     permissions:
@@ -22,6 +33,7 @@ jobs:
         uses: ayni-oss/ayni/.github/actions/pr-metadata@82966446499f11f5668dd314a432c8ab74788c3d # shared CI
 
   cncf:
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base || github.event.changes.title)
     name: Project requirements
     runs-on: ubuntu-24.04
     permissions:
@@ -36,6 +48,7 @@ jobs:
         uses: ./.github/actions/project-files
 
   documentation:
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base || github.event.changes.title)
     name: Documentation
     runs-on: ubuntu-24.04
     permissions:
@@ -55,6 +68,7 @@ jobs:
       - run: npm run docs:check
 
   product:
+    if: github.event_name == 'pull_request' && (github.event.action != 'edited' || github.event.changes.base || github.event.changes.title)
     name: Tests and tooling
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -76,10 +90,11 @@ jobs:
           cargo test --workspace --all-features
           python3 scripts/ci/validate_release_workflow.py
           python3 scripts/ci/validate_workflow_pins.py
-          python3 -m unittest discover -s scripts/ci -p test_release_executor.py
+          python3 -B -m unittest discover -s scripts/ci -p 'test_*.py'
           PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s .github/actions/managed-check -p 'test_*.py'
 
   ayni:
+    if: github.event.action != 'edited' || github.event.changes.base || github.event.changes.title
     name: Ayni quality
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -91,29 +106,60 @@ jobs:
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ github.event.pull_request.head.repo.full_name }}
-          ref: ${{ github.event.pull_request.head.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Build the PR CLI and executor
+      - name: Check committed lock inputs
+        run: python3 scripts/ci/check-lock-inputs.py
+      - name: Restore trusted candidate and environment layers
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .ayni/ci-cargo/registry
+            .ayni/ci-target/release
+            ${{ runner.temp }}/ayni-layers
+          key: ayni-pr-v1-linux-amd64-${{ hashFiles('.github/docker/*.versions', 'rust-toolchain.toml') }}-${{ hashFiles('.ayni.lock', 'environment/src/**', 'scripts/ci/build-*.sh') }}
+          restore-keys: |
+            ayni-pr-v1-linux-amd64-${{ hashFiles('.github/docker/*.versions', 'rust-toolchain.toml') }}-
+      - name: Build the checkout CLI
         id: candidate
-        env:
-          PLATFORM: linux/amd64
-          SOURCE: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          scripts/ci/build-candidate.sh .ayni/ci-candidate "$PLATFORM"
-          docker run --detach --rm --name ayni-local-registry --publish 127.0.0.1:5000:5000 registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
-          for attempt in {1..30}; do
-            curl --fail --silent http://127.0.0.1:5000/v2/ >/dev/null && break
-            sleep 1
-          done
-          python3 scripts/ci/candidate.py import --directory .ayni/ci-candidate --source "$SOURCE" --platform "$PLATFORM" --run-id "$GITHUB_RUN_ID"
+        run: scripts/ci/build-candidate.sh .ayni/ci-candidate linux/amd64
       - name: Reuse or build the locked repository environment
+        id: managed
         uses: ./.github/actions/managed-check
+        env:
+          AYNI_CI_CHECKOUT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         with:
           cli: ${{ steps.candidate.outputs.cli }}
-          executor-image: ${{ steps.candidate.outputs.executor }}
           repository: ${{ github.repository }}
+      - name: Stage trusted layers
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          if test -f "$RUNNER_TEMP/ayni-next/index.json"; then
+            if test -d "$RUNNER_TEMP/ayni-layers"; then mv "$RUNNER_TEMP/ayni-layers" "$RUNNER_TEMP/ayni-previous"; fi
+            mv "$RUNNER_TEMP/ayni-next" "$RUNNER_TEMP/ayni-layers"
+          fi
+      - name: Save default branch cache
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: |
+            .ayni/ci-cargo/registry
+            .ayni/ci-target/release
+            ${{ runner.temp }}/ayni-layers
+      - name: Summarize cache and storage
+        if: ${{ !cancelled() }}
+        env:
+          CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+          IMAGE_SOURCE: ${{ steps.managed.outputs.source }}
+        run: |
+          {
+            echo "Exact candidate cache hit = ${CACHE_HIT:-false}"
+            echo "Managed image source = ${IMAGE_SOURCE:-unavailable}"
+            du -sh .ayni/ci-* "$RUNNER_TEMP"/ayni-layers 2>/dev/null || true
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Upload Ayni JSON evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -135,7 +181,7 @@ jobs:
   report:
     name: Ayni report
     needs: ayni
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ayni.result != 'skipped' }}
     runs-on: ubuntu-24.04
     permissions:
       pull-requests: write
@@ -146,8 +192,8 @@ jobs:
           result: ${{ needs.ayni.result }}
 
   complete:
-    name: CI result
-    if: ${{ !cancelled() }}
+    name: ${{ github.event_name == 'pull_request' && needs.ayni.result != 'skipped' && 'CI result' || 'No PR validation requested' }}
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.ayni.result != 'skipped' }}
     needs: [metadata, cncf, documentation, product, ayni]
     runs-on: ubuntu-24.04
     steps:

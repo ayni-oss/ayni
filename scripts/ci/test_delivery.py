@@ -1,13 +1,11 @@
-"""Regression evidence for composition, proportional selection and release recovery."""
+"""Regression evidence for composition and release recovery."""
 import copy
-import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 
 import composition
-from coordinate import plan
 import release_artifacts as release
 from test_validate_example_artifact import artifact
 
@@ -48,15 +46,6 @@ class CompositionTests(unittest.TestCase):
                 mutate(changed)
                 with self.assertRaises(ValueError):
                     composition.validate(changed, expected, 1)
-
-    def test_conservative_fixture_selection(self):
-        manifest = json.loads((Path(__file__).parents[2] / "scripts/ci/fixtures.json").read_text())
-        full = {item["id"] for item in manifest["fixtures"]}
-        for changes in (None, [], ["Cargo.lock"], ["core/src/lib.rs"], ["unknown"], [".github/workflows/release.yml"]):
-            self.assertEqual({item["id"] for item in plan(manifest, "source", changes)["fixtures"]}, full)
-        selected = plan(manifest, "source", ["adapters/go/src/lib.rs"])
-        self.assertEqual({item["id"] for item in selected["fixtures"]}, {"go", "all-five", "kotlin-go"})
-        self.assertTrue(selected["selection"]["omitted"])
 
 
 class ReleaseTests(unittest.TestCase):

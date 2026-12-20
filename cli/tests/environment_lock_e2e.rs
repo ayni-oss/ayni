@@ -521,3 +521,34 @@ fn old_lock_consumption_requires_regeneration_and_rebuild() {
     assert!(error.contains("ayni env lock"));
     assert!(error.contains("ayni env build"));
 }
+
+#[test]
+fn check_lock_validates_inputs_without_resolving_or_writing() {
+    let root = fixture();
+    let check = || {
+        Command::new(env!("CARGO_BIN_EXE_ayni"))
+            .args(["env", "lock", "--check", "--repo-root"])
+            .arg(root.path())
+            .env("PATH", "")
+            .output()
+            .unwrap()
+    };
+    assert!(!check().status.success());
+    assert!(lock(&root).status.success());
+    let path = root.path().join(".ayni.lock");
+    let before = fs::read(&path).unwrap();
+    let valid = check();
+    assert!(
+        valid.status.success(),
+        "{}",
+        String::from_utf8_lossy(&valid.stderr)
+    );
+    fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname='changed'\n",
+    )
+    .unwrap();
+    assert_eq!(check().status.code(), Some(3));
+    assert_eq!(fs::read(path).unwrap(), before);
+    assert!(!root.path().join(".ayni").exists());
+}

@@ -5,7 +5,7 @@ use ayni_adapters_common::failure::{command_failure_from_output, setup_failure};
 use ayni_adapters_common::paths::{
     canonicalize_relative_posix, resolve_repo_path, to_repo_relative_path,
 };
-use ayni_adapters_common::xml::{Attributes, attr_string};
+use ayni_adapters_common::xml::XmlDocument;
 use ayni_core::{
     Budget, ComplexityBudget, ComplexityOffender, ComplexityResult, FloatThresholdBudget, Language,
     Level, Offenders, RunContext, SignalKind, SignalResult, SignalRow, classify_maximum,
@@ -50,11 +50,10 @@ pub fn collect(context: &RunContext) -> CollectorResult {
     }
     let mut offenders = Vec::new();
     for report_path in &report_paths {
-        offenders.extend(
-            parse_checkstyle_xml(report_path, context, cyclomatic.fail + 1.0)
-                .map_err(CollectorError::Adapter)?,
-        );
+        offenders
+            .extend(parse_checkstyle_xml(report_path, context).map_err(CollectorError::Adapter)?);
     }
+    let measured_functions = offenders.len() as u64;
     let mut max_fn_cyclomatic = 0.0_f64;
     let mut warn_count = 0_u64;
     let mut fail_count = 0_u64;
@@ -88,7 +87,7 @@ pub fn collect(context: &RunContext) -> CollectorResult {
         result: SignalResult::Complexity(ComplexityResult {
             engine,
             method: String::from("detekt_complexity"),
-            measured_functions: offenders.len() as u64,
+            measured_functions,
             max_fn_cyclomatic,
             max_fn_cognitive: None,
             warn_count,
@@ -150,69 +149,66 @@ fn error_row(
 fn parse_checkstyle_xml(
     path: &Path,
     context: &RunContext,
-    fallback_complexity: f64,
 ) -> Result<Vec<ComplexityOffender>, String> {
     let content = fs::read_to_string(path)
         .map_err(|error| format!("failed to read {}: {error}", path.display()))?;
-    parse_checkstyle_content(&content, context, fallback_complexity)
+    parse_checkstyle_content(&content, context)
 }
 
 fn parse_checkstyle_content(
     content: &str,
     context: &RunContext,
-    fallback_complexity: f64,
 ) -> Result<Vec<ComplexityOffender>, String> {
-    let file_re = Regex::new(r#"(?s)<file\b([^>]*)>(.*?)</file>"#)
-        .map_err(|error| format!("failed to compile file regex: {error}"))?;
-    let error_re = Regex::new(r#"<error\b([^>]*)/?>"#)
-        .map_err(|error| format!("failed to compile error regex: {error}"))?;
-    let number_re = Regex::new(r"(\d+(?:\.\d+)?)")
-        .map_err(|error| format!("failed to compile number regex: {error}"))?;
+    let report = XmlDocument::parse(content)?;
+    if report.elements[0].name != "checkstyle" {
+        return Err("expected Detekt Checkstyle XML".into());
+    }
+    // A message can include digits in the function name and a threshold
+    // after the measurement. Neither represents the actual complexity.
+    let measurement = Regex::new(r"(?i)\bcomplexity\s*(?:is\s+|of\s+|[:=]\s*)([0-9]+)\b")
+        .map_err(|error| error.to_string())?;
     let mut offenders = Vec::new();
-    let selected_file = selected_file(context);
-    for file_caps in file_re.captures_iter(content) {
-        let file_attrs = file_caps.get(1).map(|value| value.as_str()).unwrap_or("");
-        let file_name =
-            attr_string(file_attrs, "name").unwrap_or_else(|| String::from("<unknown>"));
-        let normalized_file = canonicalize_relative_posix(&to_repo_relative_path(
-            &context.repo_root,
-            Path::new(&file_name),
-        ));
-        if selected_file
+    let selected = selected_file(context);
+    for (index, file) in report.children(0) {
+        if file.name != "file" {
+            return Err(format!("unexpected Detekt report element {}", file.name));
+        }
+        let name = file.attrs.get("name").ok_or("missing Detekt file name")?;
+        let path = context.execution.exec_cwd.join(name);
+        let normalized_file =
+            canonicalize_relative_posix(&to_repo_relative_path(&context.repo_root, &path));
+        if selected
             .as_ref()
-            .is_some_and(|selected| selected != &normalized_file)
+            .is_some_and(|target| target != &normalized_file)
         {
             continue;
         }
-        let body = file_caps.get(2).map(|value| value.as_str()).unwrap_or("");
-        for error_caps in error_re.captures_iter(body) {
-            // The capture includes the slash of a self-closing Checkstyle tag.
-            let raw_attrs = error_caps
-                .get(1)
-                .map(|value| value.as_str())
-                .unwrap_or("")
-                .trim_end();
-            let attrs = Attributes::parse(raw_attrs.strip_suffix('/').unwrap_or(raw_attrs))?;
-            let source = attrs.string("source").unwrap_or_default();
-            let message = attrs.string("message").unwrap_or_default();
-            if !source.to_ascii_lowercase().contains("complex")
-                && !message.to_ascii_lowercase().contains("complex")
-            {
+        for (_, child) in report.children(index) {
+            if child.name != "error" {
+                return Err(format!("unexpected Detekt finding element {}", child.name));
+            }
+            let source = child
+                .attrs
+                .get("source")
+                .ok_or("missing Detekt rule source")?;
+            if !matches!(
+                source.rsplit('.').next(),
+                Some("CyclomaticComplexMethod" | "ComplexMethod")
+            ) {
                 continue;
             }
-            let cyclomatic = number_re
-                .captures_iter(&message)
-                .last()
-                .and_then(|caps| caps.get(1))
-                .and_then(|value| value.as_str().parse::<f64>().ok())
-                .unwrap_or(fallback_complexity);
+            let message = child.attrs.get("message").unwrap_or_default();
+            let cyclomatic = measurement
+                .captures(message)
+                .and_then(|caps| caps[1].parse::<u64>().ok())
+                .ok_or_else(|| {
+                    format!("missing measured cyclomatic complexity in Detekt {source} message")
+                })?;
             offenders.push(ComplexityOffender {
                 file: normalized_file.clone(),
-                line: attrs.u64("line").unwrap_or(1),
-                function: attrs
-                    .string("source")
-                    .unwrap_or_else(|| String::from("detekt")),
-                cyclomatic,
+                line: child.attrs.u64("line").unwrap_or(1),
+                function: source.to_string(),
+                cyclomatic: cyclomatic as f64,
                 cognitive: None,
                 level: Level::Fail,
             });
@@ -247,15 +243,25 @@ mod tests {
             debug: false,
         };
         let offenders = parse_checkstyle_content(
-            r#"<checkstyle><file name="/repo/src/App.kt"><error line="7" source="ComplexMethod" message="complexity is 22"/></file></checkstyle>"#,
+            r#"<checkstyle><file name="/repo/src/App.kt">
+                <error line="7" source="detekt.CyclomaticComplexMethod" message="The function log2 appears too complex (complexity: 22). Defined complexity threshold for methods is set to &apos;15&apos;"/>
+                <error line="9" source="detekt.CognitiveComplexMethod" message="complexity is 45"/>
+                <error line="10" source="detekt.ComplexCondition" message="Complex condition contains 7 clauses"/>
+            </file></checkstyle>"#,
             &context,
-            21.0,
         )
         .expect("detekt");
 
         assert_eq!(offenders.len(), 1);
         assert_eq!(offenders[0].file, "src/App.kt");
         assert_eq!(offenders[0].cyclomatic, 22.0);
+        for invalid in [
+            "<checkstyle><file name='App.kt'><error source='ComplexMethod' message='threshold 15'/></file></checkstyle>",
+            "<checkstyle><file name='App.kt'>",
+            "<report/>",
+        ] {
+            assert!(parse_checkstyle_content(invalid, &context).is_err());
+        }
     }
 
     #[test]
@@ -279,7 +285,6 @@ mod tests {
                 <file name="/repo/src/Other.kt"><error line="9" source="ComplexMethod" message="complexity is 30"/></file>
             </checkstyle>"#,
             &context,
-            21.0,
         )
         .expect("detekt");
 

@@ -28,6 +28,11 @@ pub static RUST_CATALOG: &[CatalogEntry] = &[
         for_signals: &[SignalKind::Complexity],
         opt_in: false,
     },
+    CatalogEntry {
+        name: "cargo-mutants",
+        for_signals: &[SignalKind::Mutation],
+        opt_in: true,
+    },
 ];
 
 #[cfg(test)]
@@ -36,11 +41,13 @@ mod tests {
     use ayni_core::SignalKind;
 
     #[test]
-    fn does_not_advertise_mutation_tools() {
+    fn mutation_tool_is_opt_in() {
         assert!(
             RUST_CATALOG
                 .iter()
-                .all(|entry| !entry.for_signals.contains(&SignalKind::Mutation))
+                .any(|entry| entry.name == "cargo-mutants"
+                    && entry.opt_in
+                    && entry.for_signals == [SignalKind::Mutation])
         );
     }
 }

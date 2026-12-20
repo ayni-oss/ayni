@@ -12,7 +12,7 @@ use ayni_core::{
     AdapterRegistry, AyniPolicy, CancellationToken, ChangedPath, Findings, ImpactArtifact,
     ImpactConfidence, ImpactExecutionIssue, ImpactIdentity, ImpactIdentityKind, ImpactPlan,
     ImpactReason, ImpactReasonKind, ImpactRequest, ImpactUncertainty, ImpactUncertaintyKind,
-    RunOutcome, SelectedCheck, SignalRow, VerificationSelection,
+    RunOutcome, SelectedCheck, SignalKind, SignalRow, VerificationSelection,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -291,6 +291,40 @@ struct CollectedImpact {
     issues: Vec<ImpactExecutionIssue>,
 }
 
+fn root_pair(test: &SelectedCheck, coverage: &SelectedCheck) -> bool {
+    test.signal == SignalKind::Test
+        && coverage.signal == SignalKind::Coverage
+        && test.language == coverage.language
+        && test.configured_root == coverage.configured_root
+        && [test, coverage]
+            .iter()
+            .all(|check| check.file.is_none() && check.package.is_none())
+}
+
+impl CollectedImpact {
+    fn record(&mut self, check: &SelectedCheck, result: Result<SignalRow, String>) {
+        match result {
+            Ok(row) => {
+                if let Some(failure) = row.result.command_failure() {
+                    self.issues.push(ImpactExecutionIssue {
+                        check: Some(check.clone()),
+                        message: format!(
+                            "{} failed to execute: {}",
+                            signal_kind_slug(check.signal),
+                            failure.message
+                        ),
+                    });
+                }
+                self.rows.push(row);
+            }
+            Err(error) => self.issues.push(ImpactExecutionIssue {
+                check: Some(check.clone()),
+                message: format!("collection incomplete: {error}"),
+            }),
+        }
+    }
+}
+
 fn execute_checks(
     workspace_root: &Path,
     policy: &AyniPolicy,
@@ -299,7 +333,7 @@ fn execute_checks(
     operation: &ImpactOperation,
     cancellation: &CancellationToken,
 ) -> Result<CollectedImpact, Error> {
-    let planning = build_analyze_targets(
+    let mut planning = build_analyze_targets(
         workspace_root,
         policy,
         None,
@@ -309,6 +343,9 @@ fn execute_checks(
         registry,
     )
     .map_err(Error::input)?;
+    let _work =
+        crate::storage::Work::start(workspace_root, &mut planning.targets, operation.keep_work)
+            .map_err(Error::execution)?;
     let targets = planning
         .targets
         .iter()
@@ -318,7 +355,10 @@ fn execute_checks(
         rows: Vec::new(),
         issues: Vec::new(),
     };
-    for check in &plan.selected_checks {
+    // Normalized plans order signal kinds within a target and scope. We
+    // never combine a selected package test with broader root coverage.
+    let mut checks = plan.selected_checks.iter().peekable();
+    while let Some(check) = checks.next() {
         if cancellation.is_cancelled() {
             return Err(Error::execution("impact execution aborted by Ctrl-C"));
         }
@@ -344,39 +384,51 @@ fn execute_checks(
             package: check.package.clone(),
             name: None,
         };
-        let row = match adapter.collect_verification(
-            check.signal,
-            &target.run_context,
-            &selection,
-            &mut |line| {
-                eprintln!(
-                    "[impact {}:{}] {} {line}",
-                    check.language,
-                    check.configured_root,
-                    signal_kind_slug(check.signal)
-                );
-            },
-        ) {
-            Ok(row) => row,
-            Err(error) => {
-                collected.issues.push(ImpactExecutionIssue {
-                    check: Some(check.clone()),
-                    message: format!("collection incomplete: {error}"),
-                });
-                continue;
-            }
+        let context = &target.run_context;
+        let mut progress = |line: &str| {
+            eprintln!(
+                "[impact {}:{}] {} {line}",
+                check.language,
+                check.configured_root,
+                signal_kind_slug(check.signal)
+            )
         };
-        if let Some(failure) = row.result.command_failure() {
-            collected.issues.push(ImpactExecutionIssue {
-                check: Some(check.clone()),
-                message: format!(
-                    "{} failed to execute: {}",
-                    signal_kind_slug(check.signal),
-                    failure.message
-                ),
-            });
+        if let Some(coverage) = checks.peek().copied()
+            && root_pair(check, coverage)
+            && adapter.collector().supports_coverage_backed_test(context)
+        {
+            checks.next();
+            let pair = adapter
+                .collector()
+                .collect_coverage_backed_test(check.language, context, &mut progress)
+                .map_err(|e| e.to_string())
+                .and_then(|(test, coverage)| {
+                    crate::analysis::validate_coverage_backed_rows(
+                        check.language,
+                        context,
+                        &test,
+                        &coverage,
+                    )?;
+                    Ok((test, coverage))
+                });
+            match pair {
+                Ok((test, cov)) => {
+                    collected.record(check, Ok(test));
+                    collected.record(coverage, Ok(cov));
+                }
+                Err(error) => {
+                    collected.record(check, Err(error.clone()));
+                    collected.record(coverage, Err(error));
+                }
+            }
+        } else {
+            collected.record(
+                check,
+                adapter
+                    .collect_verification(check.signal, context, &selection, &mut progress)
+                    .map_err(|error| error.to_string()),
+            );
         }
-        collected.rows.push(row);
     }
     Ok(collected)
 }
@@ -416,4 +468,94 @@ fn materialize_findings(
             Ok(findings)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ayni_core::Language;
+    use std::fs;
+
+    #[test]
+    fn same_root_combines_coverage_and_test_only_when_attested() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[package]\nname='fixture'\nversion='1.0.0'",
+        )
+        .unwrap();
+        fs::write(
+            root.join("combined.sh"),
+            r#"echo run >> launches
+printf '%s\n' '{"data":[{"totals":{"lines":{"percent":88.0}}}]}'
+echo 'test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out' >&2
+"#,
+        )
+        .unwrap();
+        let policy: AyniPolicy = toml::from_str(
+            r#"
+[checks]
+test = true
+coverage = true
+[languages]
+enabled = ["rust"]
+[rust.tooling]
+coverage_satisfies_test = true
+[rust.tooling.coverage]
+command = "sh"
+args = ["combined.sh"]
+"#,
+        )
+        .unwrap();
+        let identity = ImpactIdentity {
+            kind: ImpactIdentityKind::Revision,
+            revision: "a".repeat(40),
+            requested: Some("HEAD".into()),
+            fingerprint: None,
+        };
+        let checks = [SignalKind::Test, SignalKind::Coverage].map(|kind| {
+            SelectedCheck::root(
+                Language::Rust,
+                ".".into(),
+                kind,
+                ImpactReason {
+                    kind: ImpactReasonKind::ConservativeBroadening,
+                    detail: "unknown".into(),
+                },
+                ImpactConfidence::Medium,
+            )
+        });
+        let mut scoped = checks[0].clone();
+        scoped.package = Some("member".into());
+        assert!(!root_pair(&scoped, &checks[1]));
+        let plan = ImpactPlan {
+            base: identity.clone(),
+            candidate: identity,
+            changes: vec![],
+            selected_checks: checks.to_vec(),
+            uncertainties: vec![],
+            repository_completion_required: true,
+        };
+        let op = ImpactOperation {
+            keep_work: false,
+            config: root.join(".ayni.toml"),
+            base: "HEAD".into(),
+            output: OutputFormat::Human,
+            debug: false,
+        };
+        let collected = execute_checks(
+            &root,
+            &policy,
+            &plan,
+            &build_registry(),
+            &op,
+            &CancellationToken::default(),
+        )
+        .unwrap();
+        assert!(collected.issues.is_empty(), "{:?}", collected.issues);
+        assert_eq!(collected.rows.len(), 2);
+        assert!(collected.rows.iter().all(|row| row.pass));
+        assert_eq!(fs::read_to_string(root.join("launches")).unwrap(), "run\n");
+    }
 }
