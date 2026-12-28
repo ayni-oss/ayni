@@ -1,0 +1,121 @@
+name: Sign the published Ayni 0.18.0 builder
+
+# A maintainer endorses these existing manifests. This does not rebuild them
+# or assert that the original builder publication signed them.
+on: workflow_dispatch
+permissions: {}
+concurrency: sign-release-builder-0.18.0
+
+env:
+  VERSION: '0.18.0'
+  SOURCE: 0fe4fdf9a2981c04115ad745cfc7120eb556072b
+  IMAGE: ghcr.io/ayni-oss/ayni-builder
+  INDEX: sha256:8f013846984810e71be7747077923b40446102f6b79c7433dbcaf164e2249d12
+  AMD64: sha256:300aeaf8368c5121f0204581472639fb08a7eba50593379f2bb171b7399268d5
+  ARM64: sha256:8b774fce61de2fabf024400e8f0f52033ce6f65bb8a0871cb20a0b2e6c7e8b9e
+  IDENTITY: https://github.com/ayni-oss/ayni/.github/workflows/sign-release-builder.yml@refs/heads/main
+  ISSUER: https://token.actions.githubusercontent.com
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - name: Check release, source and architecture manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = ayni-oss/ayni
+          test "$GITHUB_REF" = refs/heads/main
+          tag="ayni-v$VERSION"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" |
+            jq -e --arg tag "$tag" '.tag_name == $tag and .draft == false and .prerelease == false'
+          ref="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag")"
+          if test "$(jq -r '.object.type' <<<"$ref")" = tag; then
+            ref="$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$(jq -r '.object.sha' <<<"$ref")")"
+          fi
+          jq -e --arg source "$SOURCE" '.object.type == "commit" and .object.sha == $source' <<<"$ref"
+          test "$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')" = "$INDEX"
+          docker buildx imagetools inspect "$IMAGE@$INDEX" --raw |
+            jq -e --arg amd64 "$AMD64" --arg arm64 "$ARM64" '
+              .schemaVersion == 2 and
+              ([.manifests[] | [.platform.os, .platform.architecture, .digest]] | sort) ==
+              [["linux", "amd64", $amd64], ["linux", "arm64", $arm64]]'
+
+      - name: Compare both stopped images with the attested release binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          check_builder() {
+            local arch="$1" digest="$2" target="$3" checksum="$4"
+            local archive="ayni-ayni-v$VERSION-$target-unknown-linux-gnu.tar.gz"
+            local image="$IMAGE@$digest" id
+            gh release download "ayni-v$VERSION" --repo "$GITHUB_REPOSITORY" --pattern "$archive"
+            printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
+            gh attestation verify "$archive" --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow ayni-oss/ayni/.github/workflows/release-publication.yml \
+              --source-digest "$SOURCE" --deny-self-hosted-runners
+            tar -xOzf "$archive" "${archive%.tar.gz}/ayni" > released-ayni
+            test -s released-ayni
+            docker pull --platform "linux/$arch" "$image"
+            docker image inspect "$image" |
+              jq -e --arg arch "$arch" --arg source "$SOURCE" --arg version "$VERSION" '
+                length == 1 and (.[0] | .Os == "linux" and .Architecture == $arch and
+                  (.Config.Labels | .["org.opencontainers.image.source"] == "https://github.com/ayni-oss/ayni" and
+                    .["org.opencontainers.image.revision"] == $source and
+                    .["org.opencontainers.image.version"] == $version and
+                    .["dev.ayni.builder.recipe-revision"] == $source and
+                    .["dev.ayni.executor.lock-schema"] == "0.9.0" and
+                    .["dev.ayni.executor.recipe"] == "2"))'
+            id="$(docker create --platform "linux/$arch" "$image")"
+            docker cp "$id:/usr/local/bin/ayni" - | tar -xOf - | cmp released-ayni -
+            docker rm "$id"
+          }
+          check_builder amd64 "$AMD64" x86_64 2c492c00cbf920fe0ff85abfb6296a3cb71a2fad4248ac9fab971ed3f98883ba
+          check_builder arm64 "$ARM64" aarch64 9612c6bac24bc14f42aba4dfc1d6ca84b63918aa3e9a371615301281bb43db45
+
+  sign:
+    needs: validate
+    if: github.repository == 'ayni-oss/ayni' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      packages: write
+      id-token: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Issue a fresh endorsement for all three verified digests
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          for digest in "$AMD64" "$ARM64" "$INDEX"; do
+            cosign sign --yes "$IMAGE@$digest"
+          done
+
+  verify:
+    needs: [validate, sign]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Verify the public index and both child signatures independently
+        env:
+          VALIDATION: ${{ needs.validate.result }}
+          SIGNING: ${{ needs.sign.result }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$VALIDATION" = success
+          test "$SIGNING" = success
+          test "$(docker buildx imagetools inspect "$IMAGE:$VERSION" --format '{{.Manifest.Digest}}')" = "$INDEX"
+          for digest in "$AMD64" "$ARM64" "$INDEX"; do
+            cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$IMAGE@$digest"
+          done
