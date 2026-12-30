@@ -99,7 +99,7 @@
 }
 
 /* Preserve natural SVG label size; wide diagrams scroll on narrow screens. */
-.mermaid {
+div.mermaid {
   overflow-x: auto;
   padding: 16px;
   margin: 24px 0;
