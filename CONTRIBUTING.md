@@ -71,10 +71,10 @@ light/dark preference. Mermaid diagrams use classic/ELK configuration and inheri
 the site’s light/dark theme (do not set a diagram-level `theme`). Wide diagrams
 retain readable text and scroll instead of shrinking.
 
-ELK 1 requires Mermaid 12. The scoped `vitepress-plugin-mermaid` npm override
-keeps the plugin on that same Mermaid instance while its declared peer range
-still stops at Mermaid 11. Recheck the plugin's peer range when upgrading it;
-remove the override once it declares Mermaid 12 support.
+Keep Mermaid and `@mermaid-js/layout-elk` aligned on the same core version.
+The scoped `vitepress-plugin-mermaid` npm override lets the plugin share the
+site's Mermaid 13 instance. Remove it once the plugin's peer range includes
+the version used by the site.
 
 The theme disables Mermaid's automatic loader before waiting for ELK. Components
 render the authored source, avoiding a syntax-error flash from empty containers.
