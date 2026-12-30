@@ -262,11 +262,18 @@ platforms. Neither a filename nor a candidate-provided version string establishe
 the expected executable identity.
 
 Protected reads use descriptor-relative traversal, reject escaping symlinks and
-special files, and check for changes during inspection. Limits are 256 MiB per
-regular file, 8 GiB of regular-file content, one million filesystem entries,
-128 directory levels, and the existing 64 MiB manifest limit. Source reads allow
-a 1 MiB lock, 512 KiB per other input, 256 files, and 8 MiB total. These checks supplement the immutable-snapshot requirement;
-they do not provide isolation from a concurrently writable filesystem.
+special files, and check for changes during inspection. The per-file limit is
+256 MiB, including the Ayni executable. Each dependency preparation group can
+bundle many packages, so its `cache.tar` and `outputs.tar` may each reach 1 GiB.
+This exception applies only directly under `/opt/ayni/preparation/<group>/`,
+where `<group>` is a 64-character lowercase hexadecimal digest. The certifier
+streams and hashes the entire archive and counts it toward the same 8 GiB
+total for all regular files.
+
+The inventory allows one million filesystem entries, 128 directory levels
+and a 64 MiB manifest. Source reads allow a 1 MiB lock, 512 KiB per other
+input, 256 files and 8 MiB total. The caller must still keep the snapshot
+immutable throughout inspection.
 
 The output is an uncompressed tar layer containing only
 `etc/ayni/runtime.json` and `etc/ayni/protected-content.manifest`, each with root

@@ -21,6 +21,28 @@ Each language guide describes supported project shapes and current version
 selection. Neither establishes a universally enforced matrix of exact runtime
 and tool combinations.
 
+## Detached runtime certification
+
+The `ayni-environment` library can certify and verify other stable Ayni
+patch releases in the `0.18.x` series. Use
+`staged::supports_runtime_version` to check eligibility. It accepts exact
+versions such as `0.18.0` and `0.18.1` and rejects selectors, prereleases,
+build metadata, and other minor versions.
+
+For each platform, select an exact release and its trusted executable digest
+independently of the candidate. Pass the release to
+`staged::certify_filesystem_for_version` with that digest and the reviewed
+protected-content root. The lock, signed certificate and certification report
+must all identify the same patch. A verifier using
+`prebuilt::verify_for_version` must check the actual executable digest against
+the same release pin and supply the lock's public trust policy. This API
+requires a signed certificate.
+
+The ordinary CLI and in-image checks still require their own exact version.
+Changing a runtime patch requires a matching lock, executable and image.
+Compatibility alone does not qualify a release or authorize reuse of an
+image from a different patch.
+
 ## Planned support policy
 
 The agreed direction is to admit explicitly qualified exact combinations.
