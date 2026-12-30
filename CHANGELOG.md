@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.1](https://github.com/ayni-oss/ayni/compare/ayni-v0.18.0...ayni-v0.18.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **deps:** align Mermaid 13 and ELK for documentation rendering ([#144](https://github.com/ayni-oss/ayni/issues/144)) ([a26cf5b](https://github.com/ayni-oss/ayni/commit/a26cf5bcc9351f720c715fb04852df6051013782))
+
 ## [0.18.0](https://github.com/ayni-oss/ayni/compare/ayni-v0.17.1...ayni-v0.18.0) (2026-12-20)
 
 
