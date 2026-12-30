@@ -139,6 +139,104 @@ fn write_layer(layer: &CertificationLayer, path: &Path) -> TestResult {
 }
 
 #[test]
+fn runtime_support_requires_a_canonical_stable_patch() {
+    for version in ["0.18.0", "0.18.1", "0.18.401", "0.18.18446744073709551615"] {
+        assert!(supports_runtime_version(version), "{version}");
+    }
+    for version in [
+        "",
+        "0.18",
+        "0.18.",
+        "0.18.x",
+        "0.18.01",
+        "0.18.-1",
+        "0.18.+1",
+        "0.18.1.0",
+        "0.18.1-rc.1",
+        "0.18.1+build",
+        "0.18.1 ",
+        " 0.18.1",
+        "v0.18.1",
+        "0.18.１",
+        "0.18.18446744073709551616",
+        "0.17.9",
+        "0.19.0",
+        "1.18.1",
+    ] {
+        assert!(!supports_runtime_version(version), "{version}");
+    }
+}
+
+#[test]
+fn detached_patch_uses_exact_reviewed_version_and_executable() -> TestResult {
+    let mut fixture = fixture()?;
+    let version = "0.18.0";
+    fixture.lock = fixture_lock(&fixture.trust, version)?;
+    let certify_patch = |pin: &str, digest: &str| {
+        certify_filesystem_for_version(
+            fixture.root.path(),
+            &fixture.lock,
+            &fixture.trust,
+            &CertificationExpectations {
+                ayni_executable_digest: digest,
+                ..expectations(&fixture)
+            },
+            KEY_ID,
+            &"07".repeat(32),
+            pin,
+        )
+    };
+    assert!(certify(&fixture).is_err());
+    assert!(certify_patch("0.18.1", &fixture.ayni_digest).is_err());
+    assert!(certify_patch(version, &sha256_fingerprint(b"wrong patch")).is_err());
+    let layer = certify_patch(version, &fixture.ayni_digest)
+        .map_err(|error| io::Error::other(error.message))?;
+    assert_eq!(layer.report.ayni_version, version);
+    assert_eq!(layer.report.ayni_executable_digest, fixture.ayni_digest);
+    assert_eq!(layer.report.lock_fingerprint, fixture.lock.fingerprint());
+    let mut archive = tar::Archive::new(layer.bytes.as_slice());
+    let mut files = BTreeMap::new();
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes)?;
+        files.insert(entry.path()?.into_owned(), bytes);
+    }
+    let envelope: EnvironmentCertificateEnvelope =
+        serde_json::from_slice(&files[Path::new("etc/ayni/runtime.json")])?;
+    assert_eq!(envelope.certificate.ayni_version, version);
+    let mut runtime = crate::prebuilt::RuntimeIdentity {
+        metadata_path: crate::prebuilt::METADATA_PATH.into(),
+        metadata_digest: layer.report.certificate_digest,
+        certificate: envelope,
+    };
+    let verified = |runtime: &crate::prebuilt::RuntimeIdentity, pin: &str| {
+        crate::prebuilt::verify_signed_identity(runtime, &fixture.lock, &fixture.trust, pin)
+    };
+    verified(&runtime, version).map_err(|error| io::Error::other(error.message))?;
+    assert!(verified(&runtime, "0.18.1").is_err());
+    assert!(
+        crate::prebuilt::verify(&runtime, &fixture.lock, &fixture.trust)
+            .is_err_and(|error| error.message.contains("exact supported"))
+    );
+    let mut wrong_patch = runtime.certificate.certificate.clone();
+    wrong_patch.ayni_version = "0.18.1".into();
+    runtime.certificate = EnvironmentCertificateEnvelope::sign(
+        wrong_patch,
+        KEY_ID,
+        &SigningKey::from_bytes(&[7; 32]),
+    )?;
+    assert!(verified(&runtime, version).is_err_and(|error| error.message.contains("claims")));
+    runtime.certificate =
+        EnvironmentCertificateEnvelope::unsigned(runtime.certificate.certificate)?;
+    assert!(
+        verified(&runtime, version)
+            .is_err_and(|error| error.message.contains("signed certificate"))
+    );
+    Ok(())
+}
+
+#[test]
 fn detached_layer_round_trips_signed_certificate_and_canonical_protected_inventory() -> TestResult {
     let fixture = fixture()?;
     let first = certify(&fixture)?;

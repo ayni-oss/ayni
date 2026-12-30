@@ -141,12 +141,27 @@ pub(crate) fn create(
     manifest: String,
     signing: Option<&SigningMaterial>,
 ) -> Result<Certification, BackendError> {
+    create_for_version(lock, plan, manifest, signing, env!("CARGO_PKG_VERSION"))
+}
+
+pub(crate) fn create_for_version(
+    lock: &EnvironmentLock,
+    plan: &ImagePlan,
+    manifest: String,
+    signing: Option<&SigningMaterial>,
+    expected_version: &str,
+) -> Result<Certification, BackendError> {
+    if lock.ayni_version() != expected_version {
+        return Err(BackendError::input(
+            "lock Ayni version does not match this certification implementation",
+        ));
+    }
     validate_manifest(&manifest)?;
     let protected_content_root = sha256_fingerprint(manifest.as_bytes());
     let certificate = EnvironmentCertificate::new(
         lock.fingerprint(),
         &plan.platform,
-        env!("CARGO_PKG_VERSION"),
+        expected_version,
         &plan.installation_digest,
         &protected_content_root,
     )
@@ -190,6 +205,18 @@ pub(crate) fn create(
     })
 }
 
+fn matches_installation(
+    claims: &EnvironmentCertificate,
+    lock: &EnvironmentLock,
+    plan: &ImagePlan,
+) -> bool {
+    claims.lock_fingerprint == lock.fingerprint()
+        && claims.platform == plan.platform
+        && claims.ayni_version == env!("CARGO_PKG_VERSION")
+        && claims.ayni_version == lock.ayni_version()
+        && claims.tool_inventory_digest == plan.installation_digest
+}
+
 pub(crate) fn validate_installed(
     certificate: &str,
     manifest: &str,
@@ -213,10 +240,7 @@ pub(crate) fn validate_installed(
     let claims = &envelope.certificate;
     let content_root = sha256_fingerprint(manifest.as_bytes());
     let certificate_digest = sha256_fingerprint(certificate.as_bytes());
-    if claims.lock_fingerprint != lock.fingerprint()
-        || claims.platform != plan.platform
-        || claims.ayni_version != env!("CARGO_PKG_VERSION")
-        || claims.tool_inventory_digest != plan.installation_digest
+    if !matches_installation(claims, lock, plan)
         || claims.protected_content_root != content_root
         || claims.schema_version != expected.schema_version
         || envelope.key_id != expected.key_id

@@ -109,15 +109,71 @@ pub fn verify(
     lock: &ayni_core::EnvironmentLock,
     trust: &ayni_core::EnvironmentCertificateTrustPolicy,
 ) -> Result<(), BackendError> {
+    verify_identity(runtime, lock, trust, env!("CARGO_PKG_VERSION"))?;
+    verify_content(runtime)
+}
+
+/// Verify a signed, immutable runtime mounted at `/` from a detached verifier.
+/// The caller must independently verify the executable against the trusted
+/// digest for `expected_version`. Never derive this pin from candidate metadata.
+///
+/// # Errors
+/// Reject unsigned metadata, mismatched trust, unsupported or inconsistent
+/// versions, invalid certificates, and altered protected content.
+pub fn verify_for_version(
+    runtime: &RuntimeIdentity,
+    lock: &ayni_core::EnvironmentLock,
+    trust: &ayni_core::EnvironmentCertificateTrustPolicy,
+    expected_version: &str,
+) -> Result<(), BackendError> {
+    verify_signed_identity(runtime, lock, trust, expected_version)?;
+    verify_content(runtime)
+}
+
+pub(crate) fn verify_signed_identity(
+    runtime: &RuntimeIdentity,
+    lock: &ayni_core::EnvironmentLock,
+    trust: &ayni_core::EnvironmentCertificateTrustPolicy,
+    expected_version: &str,
+) -> Result<(), BackendError> {
+    if runtime.certificate.key_id == "unsigned"
+        || trust.is_empty()
+        || lock.certificate_trust_policy().schema_version
+            != ayni_core::ENVIRONMENT_CERTIFICATE_SCHEMA_VERSION
+        || lock.certificate_trust_policy().fingerprint != trust.fingerprint()
+    {
+        return Err(BackendError::environment(
+            "detached verification requires a signed certificate and the lock's trusted keys",
+        ));
+    }
+    verify_identity(runtime, lock, trust, expected_version)
+}
+
+fn verify_identity(
+    runtime: &RuntimeIdentity,
+    lock: &ayni_core::EnvironmentLock,
+    trust: &ayni_core::EnvironmentCertificateTrustPolicy,
+    expected_version: &str,
+) -> Result<(), BackendError> {
+    if !crate::staged::supports_runtime_version(expected_version)
+        || lock.ayni_version() != expected_version
+    {
+        return Err(BackendError::environment(
+            "the lock must match the exact supported Ayni runtime version",
+        ));
+    }
     verify_certificate(&runtime.certificate, trust)?;
     let plan = crate::image_plan(lock)?;
     verify_claims(
         &runtime.certificate.certificate,
         lock.fingerprint(),
         &plan.platform,
-        env!("CARGO_PKG_VERSION"),
+        expected_version,
         &plan.installation_digest,
-    )?;
+    )
+}
+
+fn verify_content(runtime: &RuntimeIdentity) -> Result<(), BackendError> {
     let claims = &runtime.certificate.certificate;
 
     let manifest_path = Path::new("/etc/ayni/protected-content.manifest");

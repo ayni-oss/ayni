@@ -13,8 +13,28 @@ use std::{
 };
 
 mod inventory;
+pub use inventory::protected_file_limit;
 #[cfg(test)]
 mod tests;
+
+/// Whether detached certification understands this runtime's version.
+/// A supported version still requires independently reviewed exact pins.
+#[must_use]
+pub fn supports_runtime_version(version: &str) -> bool {
+    let host = env!("CARGO_PKG_VERSION");
+    if host.starts_with("0.18.") {
+        return stable_patch(host) && stable_patch(version);
+    }
+    version == host
+}
+
+fn stable_patch(version: &str) -> bool {
+    version.strip_prefix("0.18.").is_some_and(|patch| {
+        patch == "0"
+            || (matches!(patch.as_bytes().first(), Some(b'1'..=b'9'))
+                && patch.parse::<u64>().is_ok())
+    })
+}
 
 /// Public certification evidence. The final OCI manifest digest is bound externally
 /// after this layer is applied to the independently selected candidate image.
@@ -65,9 +85,36 @@ pub fn certify_filesystem(
     key_id: &str,
     signing_seed: &str,
 ) -> Result<CertificationLayer, BackendError> {
+    certify_filesystem_for_version(
+        filesystem_root,
+        lock,
+        trust,
+        expectations,
+        key_id,
+        signing_seed,
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// Certify a supported runtime using a separately selected exact release.
+/// The caller must pin `expected_version` and the executable digest together
+/// outside the candidate filesystem and keep the snapshot immutable.
+///
+/// # Errors
+/// Reject an unsupported release, a lock for any other patch, or any failure
+/// described by [`certify_filesystem`].
+pub fn certify_filesystem_for_version(
+    filesystem_root: &Path,
+    lock: &EnvironmentLock,
+    trust: &EnvironmentCertificateTrustPolicy,
+    expectations: &CertificationExpectations<'_>,
+    key_id: &str,
+    signing_seed: &str,
+    expected_version: &str,
+) -> Result<CertificationLayer, BackendError> {
     let expected_ayni_digest = expectations.ayni_executable_digest;
     let expected_content_root = expectations.protected_content_root;
-    validate_inputs(lock, trust, expected_ayni_digest)?;
+    validate_inputs(lock, trust, expected_ayni_digest, expected_version)?;
     let plan = image_plan(lock)?;
     if expectations.platform != plan.platform {
         return Err(BackendError::input(
@@ -93,7 +140,8 @@ pub fn certify_filesystem(
     }
     let manifest = inventory::inventory(filesystem_root)?;
     validate_reviewed_manifest(&manifest, expectations)?;
-    let certification = certificate::create(lock, &plan, manifest, Some(&signing))?;
+    let certification =
+        certificate::create_for_version(lock, &plan, manifest, Some(&signing), expected_version)?;
     if inventory::inventory(filesystem_root)? != certification.manifest {
         return Err(BackendError::environment(
             "protected filesystem changed during certification",
@@ -124,7 +172,7 @@ pub fn certify_filesystem(
             schema_version: "1".into(),
             lock_fingerprint: lock.fingerprint().into(),
             platform: plan.platform,
-            ayni_version: env!("CARGO_PKG_VERSION").into(),
+            ayni_version: expected_version.into(),
             ayni_executable_digest: expected_ayni_digest.into(),
             trusted_keys_fingerprint: trust.fingerprint(),
             certificate_digest: certification.identity.certificate_digest,
@@ -165,13 +213,14 @@ fn validate_inputs(
     lock: &EnvironmentLock,
     trust: &EnvironmentCertificateTrustPolicy,
     expected: &str,
+    expected_version: &str,
 ) -> Result<(), BackendError> {
     if !crate::executor::valid_digest(expected) {
         return Err(BackendError::input(
             "expected Ayni executable digest must be a canonical SHA-256 identity",
         ));
     }
-    if lock.ayni_version() != env!("CARGO_PKG_VERSION") {
+    if !supports_runtime_version(expected_version) || lock.ayni_version() != expected_version {
         return Err(BackendError::input(
             "lock Ayni version does not match this certification implementation",
         ));

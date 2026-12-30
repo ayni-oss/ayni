@@ -2,6 +2,29 @@
 use crate::BackendError;
 use std::path::Path;
 
+/// Maximum bytes in one regular file at this absolute path inside the image.
+/// Only canonical dependency preparation archives get the larger budget.
+/// All files, including those archives, count toward the same inventory total.
+#[must_use]
+pub fn protected_file_limit(path: &str) -> u64 {
+    let archive = path
+        .strip_prefix(crate::preparation::SEED_ROOT)
+        .and_then(|tail| tail.strip_prefix('/'))
+        .and_then(|tail| tail.split_once('/'))
+        .is_some_and(|(group, name)| {
+            matches!(name, "cache.tar" | "outputs.tar")
+                && group.len() == 64
+                && group
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        });
+    if archive {
+        1024 * 1024 * 1024
+    } else {
+        256 * 1024 * 1024
+    }
+}
+
 pub(super) fn inventory(root: &Path) -> Result<String, BackendError> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
@@ -32,7 +55,6 @@ mod unix {
     };
     #[derive(Clone, Copy)]
     pub(super) struct Limits {
-        file: u64,
         total: u64,
         entries: usize,
         depth: usize,
@@ -41,7 +63,6 @@ mod unix {
     impl Default for Limits {
         fn default() -> Self {
             Self {
-                file: 256 * 1024 * 1024,
                 total: 8 * 1024 * 1024 * 1024,
                 entries: crate::MAX_PROTECTED_MANIFEST_ENTRIES,
                 depth: 128,
@@ -280,13 +301,13 @@ mod unix {
                     .map_err(|_| failure("symlink target is not UTF-8"))?,
             })
         }
-        fn check_size(&self, length: u64) -> Result<(), BackendError> {
-            if length > self.limits.file || length > self.limits.total.saturating_sub(self.total) {
+        fn check_size(&self, length: u64, file_limit: u64) -> Result<(), BackendError> {
+            if length > file_limit || length > self.limits.total.saturating_sub(self.total) {
                 return Err(failure("file or total byte limit exceeded"));
             }
             Ok(())
         }
-        fn hash(&self, file: &mut File) -> Result<(u64, String), BackendError> {
+        fn hash(&self, file: &mut File, file_limit: u64) -> Result<(u64, String), BackendError> {
             let mut hash = Sha256::new();
             let mut bytes = 0_u64;
             let mut buffer = [0_u8; 65_536];
@@ -298,7 +319,7 @@ mod unix {
                     break;
                 }
                 bytes += read as u64;
-                self.check_size(bytes)?;
+                self.check_size(bytes, file_limit)?;
                 hash.update(&buffer[..read]);
             }
             Ok((
@@ -332,8 +353,9 @@ mod unix {
             if !before.is_file() || !identified(stat, &before) {
                 return Err(failure("file changed during inspection"));
             }
-            self.check_size(before.len())?;
-            let (bytes, sha256) = self.hash(&mut file)?;
+            let file_limit = protected_file_limit(path);
+            self.check_size(before.len(), file_limit)?;
+            let (bytes, sha256) = self.hash(&mut file, file_limit)?;
             let after = file
                 .metadata()
                 .map_err(|_| failure("cannot inspect open file"))?;
@@ -514,11 +536,72 @@ mod unix {
             assert!(manifest.contains("\"target\":\"/usr/local/bin/ayni\""));
         }
         #[test]
+        fn only_canonical_preparation_archives_get_the_larger_file_limit() {
+            let group = "0123456789abcdef".repeat(4);
+            let preparation = "/opt/ayni/preparation";
+            for name in ["cache.tar", "outputs.tar"] {
+                assert_eq!(
+                    protected_file_limit(&format!("{preparation}/{group}/{name}")),
+                    1024 * 1024 * 1024
+                );
+            }
+            for path in [
+                "/usr/local/bin/ayni".to_owned(),
+                format!("opt/ayni/preparation/{group}/cache.tar"),
+                format!("/opt/ayni/tools/{group}/cache.tar"),
+                format!("{preparation}//{group}/cache.tar"),
+                format!("{preparation}/{group}/nested/cache.tar"),
+                format!("{preparation}/{group}/../cache.tar"),
+                format!("{preparation}/{group}/other.tar"),
+                format!("{preparation}/{group}/outputs.tar.bak"),
+                format!("{preparation}/{group}a/cache.tar"),
+                format!("{preparation}/{}/cache.tar", &group[..63]),
+                format!("{preparation}/{}/cache.tar", group.to_uppercase()),
+                format!("{preparation}/g{}/cache.tar", &group[1..]),
+            ] {
+                assert_eq!(protected_file_limit(&path), 256 * 1024 * 1024, "{path}");
+            }
+        }
+        #[test]
+        fn inventory_streams_large_prepared_caches_and_rejects_oversized_archives() {
+            let root = fixture();
+            let group = root
+                .path()
+                .join("opt/ayni/preparation")
+                .join("a".repeat(64));
+            fs::create_dir_all(&group).unwrap();
+            let cache = File::create(group.join("cache.tar")).unwrap();
+            cache.set_len(256 * 1024 * 1024 + 1).unwrap();
+            let manifest = inventory(root.path(), Limits::default()).unwrap();
+            assert!(manifest.contains("/cache.tar\""));
+
+            cache.set_len(1024 * 1024 * 1024 + 1).unwrap();
+            let error = inventory(root.path(), Limits::default()).unwrap_err();
+            assert!(error.message.ends_with("file or total byte limit exceeded"));
+        }
+        #[test]
+        fn preparation_archives_share_the_total_byte_budget() {
+            let root = fixture();
+            let group = root
+                .path()
+                .join("opt/ayni/preparation")
+                .join("b".repeat(64));
+            fs::create_dir_all(&group).unwrap();
+            let limits = Limits {
+                total: 100_000,
+                ..Limits::default()
+            };
+            fs::write(group.join("cache.tar"), [0; 60_000]).unwrap();
+            inventory(root.path(), limits).unwrap();
+            fs::write(group.join("outputs.tar"), [0; 60_000]).unwrap();
+            let error = inventory(root.path(), limits).unwrap_err();
+            assert!(error.message.ends_with("file or total byte limit exceeded"));
+        }
+        #[test]
         fn file_total_entry_depth_and_manifest_bounds_are_enforced() {
             let root = fixture();
             let normal = Limits::default();
             for limits in [
-                Limits { file: 1, ..normal },
                 Limits { total: 1, ..normal },
                 Limits {
                     entries: 1,
@@ -537,7 +620,7 @@ mod unix {
                 .write(true)
                 .open(root.path().join("usr/local/bin/ayni"))
                 .unwrap()
-                .set_len(normal.file + 1)
+                .set_len(256 * 1024 * 1024 + 1)
                 .unwrap();
             assert!(inventory(root.path(), normal).is_err());
         }
