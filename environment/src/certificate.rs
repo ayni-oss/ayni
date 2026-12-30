@@ -205,6 +205,18 @@ pub(crate) fn create_for_version(
     })
 }
 
+fn matches_installation(
+    claims: &EnvironmentCertificate,
+    lock: &EnvironmentLock,
+    plan: &ImagePlan,
+) -> bool {
+    claims.lock_fingerprint == lock.fingerprint()
+        && claims.platform == plan.platform
+        && claims.ayni_version == env!("CARGO_PKG_VERSION")
+        && claims.ayni_version == lock.ayni_version()
+        && claims.tool_inventory_digest == plan.installation_digest
+}
+
 pub(crate) fn validate_installed(
     certificate: &str,
     manifest: &str,
@@ -228,11 +240,7 @@ pub(crate) fn validate_installed(
     let claims = &envelope.certificate;
     let content_root = sha256_fingerprint(manifest.as_bytes());
     let certificate_digest = sha256_fingerprint(certificate.as_bytes());
-    if claims.lock_fingerprint != lock.fingerprint()
-        || claims.platform != plan.platform
-        || claims.ayni_version != env!("CARGO_PKG_VERSION")
-        || claims.ayni_version != lock.ayni_version()
-        || claims.tool_inventory_digest != plan.installation_digest
+    if !matches_installation(claims, lock, plan)
         || claims.protected_content_root != content_root
         || claims.schema_version != expected.schema_version
         || envelope.key_id != expected.key_id
