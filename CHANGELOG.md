@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.18.2](https://github.com/ayni-oss/ayni/compare/ayni-v0.18.1...ayni-v0.18.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **environment:** certify pinned 0.18.x runtimes and bound large preparation archives ([#153](https://github.com/ayni-oss/ayni/issues/153)) ([8b72c3d](https://github.com/ayni-oss/ayni/commit/8b72c3da374ffa23a06bc334a8699cbfae4263c7))
+
 ## [0.18.1](https://github.com/ayni-oss/ayni/compare/ayni-v0.18.0...ayni-v0.18.1) (2026-12-30)
 
 
